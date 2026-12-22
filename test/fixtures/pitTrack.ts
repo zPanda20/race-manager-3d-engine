@@ -2,20 +2,23 @@
  * A plain circuit with the grid on the lap itself and a pit lane beside the
  * start line: what an open-wheel game needs that no rallycross track has.
  */
-import type { TrackDef } from '../../src/index.ts';
+import { dmath, type TrackDef } from '../../src/index.ts';
 
-/** A rounded rectangle, clockwise seen from above (right-handers), starting in the middle of the top straight. */
+/**
+ * A rounded rectangle, clockwise seen from above (right-handers), starting in the middle of the top straight.
+ * Worked out with dmath, so the points are the same in every browser. A real track is a JSON file.
+ */
 function loop(halfLength: number, halfWidth: number, r: number): [number, number][] {
   const pts: [number, number][] = [];
   const line = (x0: number, z0: number, x1: number, z1: number) => {
-    const n = Math.round(Math.hypot(x1 - x0, z1 - z0) / 8);
+    const n = Math.round(dmath.hypot(x1 - x0, z1 - z0) / 8);
     for (let i = 0; i < n; i++) pts.push([x0 + ((x1 - x0) * i) / n, z0 + ((z1 - z0) * i) / n]);
   };
   const arc = (cx: number, cz: number, from: number) => {
     const n = Math.round((r * Math.PI) / 2 / 8);
     for (let i = 0; i < n; i++) {
       const a = from + ((Math.PI / 2) * i) / n;
-      pts.push([cx + r * Math.cos(a), cz + r * Math.sin(a)]);
+      pts.push([cx + r * dmath.cos(a), cz + r * dmath.sin(a)]);
     }
   };
   const [L, W] = [halfLength, halfWidth];

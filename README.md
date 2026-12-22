@@ -4,32 +4,35 @@ The shared engine for Luke's 3D browser racing games:
 - **Parc Fermé** (`zPanda20/parc-ferme`): multiplayer open-wheel motorsport game, live race nights plus async roles.
 - **RallyX Manager** (`zPanda20/RallyX-manager`): rallycross series manager. It will switch to this engine later.
 
-## What goes in here
+## What is in here
 
 Extracted and generalised from RallyX Manager (copied, never moved):
-- the deterministic race sim core and seeded RNG
-- **live stepping:** `step(state, commands, dt)` with a command log. The same seed plus the same log gives the same race.
+- the deterministic race simulation, with **live stepping**: `step(race, commands, dt)` and a command log. The same seed plus the same log gives the same race.
 - the track format and centreline maths
-- the race timeline and playback reader
-- the camera rig and AI TV director
-- the livery projection shader and runtime number plates
-- effects
-- the car loader (node-name conventions)
+- race timelines, and a buffer for watching a race that is still running
+- the AI TV director, replays and camera rig
+- the car loader, livery projection, number plates and effects
 
-Game-specific rules are **plug-ins**:
-- `rallycross`: joker lap, mixed surfaces, jumps
-- `openwheel` (Parc Fermé): pits, tyres, fuel/energy, safety car
+Game rules are **plug-ins**:
+- `rules/rallycross`: RallyX's joker lap, mixed surfaces and jumps. The tests check that it gives RallyX's own races, bit for bit.
+- Parc Fermé's open-wheel rules live in its own repository. `test/fixtures/pitRules.ts` is a small version with pit stops, tyres, modes and a safety car.
 
-## How games use it
-
-As a Git dependency pinned to a tag:
+## Using it
 
 ```json
 "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.1.0"
 ```
 
-It runs in both Node (game servers) and the browser.
+**[docs/API.md](docs/API.md) is the contract games code against.** It runs in Node (game servers) and in the browser.
 
-## Status
+## Working on it
 
-Milestone 0 (extraction) is starting. See the "Architecture" section of the Parc Fermé spec (`zPanda20/parc-ferme`, CLAUDE.md) for the plan. `docs/API.md` will be the contract games code against.
+```
+npm ci
+npm test
+npm run demo        # a live race that takes orders; add ?race=rallycross for RallyX's rules
+```
+
+`npx tsx scripts/rallyx-golden.ts <path to RallyX-manager>` makes the saved RallyX races the tests compare with again.
+
+To release, raise the version in `package.json` and `ENGINE_VERSION` in a pull request. The release workflow tags it when it lands on `main`.

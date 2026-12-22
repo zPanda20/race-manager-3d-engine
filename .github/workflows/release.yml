@@ -1,0 +1,47 @@
+name: Release
+
+# A new version in package.json on main becomes a tag with the built package.
+on:
+  push:
+    branches: [main]
+    paths: [package.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$version" = 0.0.0 ] || git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
+            echo "v$version needs no release"
+          else
+            echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.version.outputs.tag
+        run: |
+          npm ci
+          npm run build
+          npm run typecheck
+          npm test
+      - if: steps.version.outputs.tag
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          ./scripts/release-commit.sh
+          git push origin "refs/tags/$TAG"
