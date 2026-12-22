@@ -24,7 +24,8 @@ import type { Car } from './car.ts';
 import { CommandQueue, type Command, type LoggedCommand, type RejectedCommand } from './commands.ts';
 import { defaultContact, defaultFailures } from './incidents.ts';
 import { PhysicsWorld } from './physics.ts';
-import { aero, buildLines, withGrip, REJOIN_LENGTH, type RacingLine, type TrackLines } from './racingLine.ts';
+import { buildLines, withGrip, REJOIN_LENGTH, type RacingLine, type TrackLines } from './racingLine.ts';
+import { G, sidePull, tyreLoad } from './slopes.ts';
 import { defaultSlip, type BranchRules, type DriveTarget, type RulesPlugin } from './rules.ts';
 import {
   BASE_STRIDE,
@@ -46,7 +47,6 @@ export const TICK = 1 / TICK_RATE;
 /** A frame is made every this many ticks (30 Hz). */
 export const FRAME_TICKS = 2;
 const SPLIT_STEP = 10;
-const G = 9.81;
 /** Cars closer than their length plus this (centre to centre, m) go through Rapier this step. */
 const NEAR = 1.75;
 /** With less than this share of the dry grip, any surface can throw a car into a spin as a loose one does. */
@@ -817,6 +817,9 @@ export class Race<X = any, S = any> {
     const { vehicle } = this.rules;
     const grip = c.grip[surface];
     const { vT, dT } = c;
+    const { slopes } = this.line(c);
+    /** Gravity along the road (m/s²): it holds the car back uphill and pulls it on downhill. */
+    const pull = slopes ? G * slopes.climb[c.i] : 0;
 
     // Longitudinal (no drive or brakes in the air).
     const held = this.t < this.startTime + c.reaction;
@@ -827,12 +830,14 @@ export class Race<X = any, S = any> {
       // Keep the speed.
     } else if (c.v < vT) {
       const top = vehicle.maxSpeed * c.pace[surface] * this.healthFactor(c);
-      let a = vehicle.accel * (1 - Math.min(1, D.sqr(c.v / top))) * def.accel * (1 - 0.7 * (1 - grip));
+      // Past its top speed, on a descent or just after one, drag slows the car down.
+      const drag = slopes ? D.sqr(c.v / top) : Math.min(1, D.sqr(c.v / top));
+      let a = vehicle.accel * (1 - drag) * def.accel * (1 - 0.7 * (1 - grip));
       if (this.t < this.startTime + 4) a *= c.launch;
       if (c.wheelspinT > 0 && this.t > this.startTime) c.wheelspinT -= dt;
-      c.v = Math.min(vT, c.v + a * dt);
+      c.v = clamp(c.v + (a - pull) * dt, 0, vT);
     } else {
-      c.v = Math.max(vT, c.v - def.brake * grip * 1.15 * dt * aero(vehicle, c.v * c.v));
+      c.v = Math.max(vT, c.v - def.brake * grip * 1.15 * dt * tyreLoad(vehicle, c.v * c.v, slopes, c.i) - pull * dt);
     }
 
     // Lateral.
@@ -877,7 +882,7 @@ export class Race<X = any, S = any> {
     const surface = this.surface(c, i);
     const def = this.rules.surfaces[surface];
     const grip = c.grip[surface];
-    const load = clamp((c.v * c.v * ak) / (def.grip * grip * G * 0.8 * aero(this.rules.vehicle, c.v * c.v)), 0, 1);
+    const load = clamp(sidePull(c.v * c.v, k, line.slopes, i) / (def.grip * grip * G * 0.8 * tyreLoad(this.rules.vehicle, c.v * c.v, line.slopes, i)), 0, 1);
     const tight = clamp((ak - 1 / 30) / (1 / 14 - 1 / 30), 0, 1);
     const fast = def.slide * slip(this.slip.drift[surface], grip);
     const full = Math.max(fast, this.rules.knobs.hairpinDrift * def.tightSlide * (0.85 + (c.aggr / 100) * 0.3));

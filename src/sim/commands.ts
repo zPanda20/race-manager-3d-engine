@@ -2,7 +2,7 @@
 import type { RaceSetup } from './types.ts';
 
 /** The engine's own version. Bump it when the same race would come out differently. */
-export const ENGINE_VERSION = '0.1.0';
+export const ENGINE_VERSION = '0.2.0';
 
 /**
  * Something a player tells a car (or the race) to do. Plain JSON. What the types

@@ -20,7 +20,7 @@ This is the contract games code against. If something isn't described here, it m
 
 ```json
 "dependencies": {
-  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.1.0"
+  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.2.0"
 }
 ```
 
@@ -284,6 +284,7 @@ export const openWheel: RulesPlugin<MyCar, { safetyCar: boolean }> = {
 | New tyres, rain | `race.setGrip(car, grip)`, when it changes. Not every tick with new values: use `drive` for gradual loss |
 | The pit lane or a joker | `branches: { pit: { decideAt, lineUpAt, catches } }`, then `takeBranch`, `onBranchIn`, `onBranchOut` |
 | A pit stop | In `drive`, brake with `race.brakingSpeed(car, distance)` down to 0. Set `car.parked = true` while it stands, or the engine takes it for a jam |
+| Hills and banking that change speed and grip | `slopes: true`. See below |
 | Asking again after a late call | `race.planBranch(car, null)` and `delete car.branchDecided.pit` |
 | No overtaking | `mayPass` |
 | Penalties, breakdowns, spins | `race.addPenalty`, `race.fail`, `race.startSpin` |
@@ -293,6 +294,14 @@ export const openWheel: RulesPlugin<MyCar, { safetyCar: boolean }> = {
 | Extra numbers in the results | `result` |
 
 **What rules may change:** `car.ext`, `race.state`, `car.parked`, `car.pace`, `car.aggr`, `car.style`, `race.slip`, `target` in `drive`, and anything through the methods above. In `afterMove` also the vertical motion (`car.y`, `vy`, `air`...). Read everything else, but leave it alone.
+
+**Hills and banking.** With `slopes: true`, the road's shape counts in the race. It is off by default, and then a track's heights are only seen.
+
+- Climbs slow a car's acceleration and shorten its braking. Descents do the opposite, and can carry it a little past `vehicle.maxSpeed`.
+- Banking towards the inside of a bend raises the speed a car can take it at. A road that falls away to the outside lowers it.
+- Dips press the car onto the road, and crests make it light: less grip for turning and braking.
+
+The racing lines and braking points take all of it into account. It is measured over about 25 m of road, so small wrinkles in a track's height data don't matter. Race the same track with and without it to compare. Change your rules' `version` when you switch it on. Don't use it on tracks with `ridges`: jumps are the rules' own business.
 
 **Surfaces.** Give a `SurfaceDef` for every surface name your tracks use. `asphalt` is always needed: it is the surface of any road with no surface listed.
 

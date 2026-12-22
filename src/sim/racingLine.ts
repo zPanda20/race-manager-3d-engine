@@ -9,16 +9,16 @@ import type { Branch, Track } from '../track/track.ts';
 import type { TrackPath } from '../track/trackPath.ts';
 import type { PathId } from '../track/trackTypes.ts';
 import type { SurfaceDef, SurfaceGrip, VehicleDef } from './types.ts';
+import { G, joinSlopes, measureSlopes, sidePull, tyreLoad, type Slopes } from './slopes.ts';
 import * as D from '../math/dmath.ts';
 
 /** What the lines are worked out for: the car and the surfaces it drives on. */
 export interface LineModel {
   vehicle: VehicleDef;
   surfaces: Record<string, SurfaceDef>;
+  /** Hills and banking count. See RulesPlugin. */
+  slopes?: boolean;
 }
-
-/** Downforce: how much grip grows at a speed (its square is given). */
-export const aero = (vehicle: VehicleDef, v2: number): number => 1 + vehicle.downforce * v2;
 
 /** Keep the line this far from the road edge (m). */
 const EDGE_MARGIN = 1.7;
@@ -36,6 +36,8 @@ interface Road {
   /** How far left and right of the centreline the line may go, per sample. */
   lo: Float64Array;
   hi: Float64Array;
+  /** Hills and banking, for rules that want them. */
+  slopes: Slopes | null;
 }
 
 export interface Corner {
@@ -63,6 +65,8 @@ export interface RacingLine {
   corners: Corner[];
   /** How far the line moves sideways per metre of route (m/m), per sample. */
   slope: Float64Array;
+  /** The road's hills and banking, for rules that want them. */
+  slopes: Slopes | null;
 }
 
 /**
@@ -171,18 +175,18 @@ function quickestLine(model: LineModel, road: Road): Float64Array {
   return best;
 }
 
-/** A route as a road, with the line free to use all of its width up to the margin. */
-function roadOf(track: Track, pathId: PathId): Road {
+/** A route as a road, with the line free to use all of its width up to the margin. `slopes`: if they are known already. */
+function roadOf(model: LineModel, track: Track, pathId: PathId, slopes = model.slopes ? measureSlopes(model, track, pathId) : null): Road {
   const path = track.paths[pathId];
   const { closed, count, xs, zs, txs, tzs } = path;
   const hw = path.width / 2 - EDGE_MARGIN;
   const surface = Array.from(path.ss, (s) => track.surfaceAt(pathId, s));
-  return { closed, count, xs, zs, txs, tzs, surface, lo: new Float64Array(count).fill(-hw), hi: new Float64Array(count).fill(hw) };
+  return { closed, count, xs, zs, txs, tzs, surface, lo: new Float64Array(count).fill(-hw), hi: new Float64Array(count).fill(hw), slopes };
 }
 
 /** The racing line for a route on its own. */
 function buildRacingLine(model: LineModel, track: Track, pathId: PathId): RacingLine {
-  const road = roadOf(track, pathId);
+  const road = roadOf(model, track, pathId);
   const d = quickestLine(model, road);
   return finish(track.paths[pathId], pathId, road, d, speeds(model, road, d));
 }
@@ -199,8 +203,8 @@ const REJOIN_SETTLE = 10;
  * onto the lap's line at the merge.
  */
 function buildBranchLines(model: LineModel, track: Track, branch: Branch, main: RacingLine): BranchLines {
-  const a = roadOf(track, branch.id);
-  const b = roadOf(track, 'main');
+  const a = roadOf(model, track, branch.id);
+  const b = roadOf(model, track, 'main', main.slopes);
   const { road, on } = branchRoad(track, branch, a, b);
   for (let o = REJOIN_LENGTH - REJOIN_SETTLE; o < REJOIN_LENGTH; o++) road.lo[a.count + o] = road.hi[a.count + o] = main.d[on[o]];
   return splitBranch(model, branch, main, a, b, road, on, quickestLine(model, road));
@@ -221,6 +225,7 @@ function branchRoad(track: Track, branch: Branch, a: Road, b: Road): { road: Roa
     surface: [...a.surface, ...on.map((i) => b.surface[i])],
     lo: join(a.lo, b.lo),
     hi: join(a.hi, b.hi),
+    slopes: joinSlopes(a.slopes, b.slopes, on),
   };
   return { road, on };
 }
@@ -275,13 +280,13 @@ export function buildLines(model: LineModel, track: Track): TrackLines {
 
 /** The same lines with the speeds for another amount of grip. Quick: the lines themselves stay where they are. */
 export function withGrip(model: LineModel, track: Track, dry: TrackLines, grip: SurfaceGrip): TrackLines {
-  const regrip = (id: PathId): RacingLine => ({ ...dry.lines[id], vCap: speeds(model, roadOf(track, id), dry.lines[id].d, grip).vCap });
+  const regrip = (id: PathId): RacingLine => ({ ...dry.lines[id], vCap: speeds(model, roadOf(model, track, id, dry.lines[id].slopes), dry.lines[id].d, grip).vCap });
   const main = regrip('main');
   const lines: TrackLines['lines'] = { main };
   const rejoin: TrackLines['rejoin'] = {};
   for (const branch of track.branches) {
-    const a = roadOf(track, branch.id);
-    const b = roadOf(track, 'main');
+    const a = roadOf(model, track, branch.id, dry.lines[branch.id].slopes);
+    const b = roadOf(model, track, 'main', dry.lines.main.slopes);
     const { road, on } = branchRoad(track, branch, a, b);
     const d = Float64Array.from([...dry.lines[branch.id].d, ...on.map((i) => dry.rejoin[branch.id].d[i])]);
     const back = splitBranch(model, branch, main, a, b, road, on, d, grip);
@@ -295,7 +300,7 @@ export function withGrip(model: LineModel, track: Track, dry: TrackLines, grip: 
 /** Curvature and speed cap along a line, with a share of the dry grip. */
 function speeds(model: LineModel, path: Road, d: Float64Array, grip?: SurfaceGrip, endSpeed = model.vehicle.maxSpeed): { k: Float64Array; vCap: Float64Array } {
   const n = path.count;
-  const { closed } = path;
+  const { closed, slopes } = path;
   const { vehicle, surfaces } = model;
   const vMax = vehicle.maxSpeed;
   // Per surface: cornering grip and braking, with this much of the dry grip.
@@ -336,9 +341,14 @@ function speeds(model: LineModel, path: Road, d: Float64Array, grip?: SurfaceGri
   for (let i = 0; i < n; i++) {
     const { mu } = at(i);
     // v² k = mu g (1 + downforce v²), solved for v. With enough downforce a gentle bend has no limit.
+    // Banking (`help`, + towards the inside) pulls the car round and turns some of the bend into
+    // grip; a dip presses it onto the road and a crest does the opposite.
     const kk = Math.abs(k[i]);
-    const bend = kk - mu * 9.81 * vehicle.downforce;
-    vCap[i] = Math.min(vMax, kk > 1e-4 && bend > 0 ? Math.sqrt((mu * 9.81) / bend) : vMax);
+    const help = slopes ? Math.max(0.05 - mu, Math.sign(k[i]) * slopes.bank[i]) : 0;
+    const dip = slopes ? slopes.dip[i] : 0;
+    const top = slopes ? slopes.top[i] : vMax;
+    const bend = kk * (1 - mu * help) - mu * dip - mu * G * vehicle.downforce;
+    vCap[i] = Math.min(top, kk > 1e-4 && bend > 0 ? Math.sqrt(((mu + help) * G) / bend) : top);
   }
   if (!closed) vCap[n - 1] = Math.min(vCap[n - 1], endSpeed);
   const passes = closed ? 2 : 1;
@@ -350,10 +360,13 @@ function speeds(model: LineModel, path: Road, d: Float64Array, grip?: SurfaceGri
       const ds = D.hypot(px[next] - px[i], pz[next] - pz[i]);
       // Trail braking: grip spent on turning isn't there for slowing down.
       const { mu, brake: full } = at(i);
-      const down = aero(vehicle, D.sqr(vCap[next]));
-      const turning = Math.min(1, (D.sqr(vCap[next]) * Math.abs(k[i])) / (mu * 9.81 * down));
-      const brake = full * Math.max(0.3, Math.sqrt(1 - turning * turning)) * down;
-      vCap[i] = Math.min(vCap[i], Math.sqrt(D.sqr(vCap[next]) + 2 * brake * ds));
+      const v2 = D.sqr(vCap[next]);
+      const load = tyreLoad(vehicle, v2, slopes, i);
+      const turning = Math.min(1, sidePull(v2, k[i], slopes, i) / (mu * G * load));
+      const tyres = full * Math.max(0.3, Math.sqrt(1 - turning * turning)) * load;
+      // A climb helps to slow down, a descent works against it.
+      const brake = slopes ? Math.max(0, tyres + G * slopes.climb[i]) : tyres;
+      vCap[i] = Math.min(vCap[i], Math.sqrt(v2 + 2 * brake * ds));
     }
   }
 
@@ -361,7 +374,7 @@ function speeds(model: LineModel, path: Road, d: Float64Array, grip?: SurfaceGri
 }
 
 /** Add what the sim needs besides the speeds: the corners, and how the line moves across the road. */
-function finish(path: TrackPath, pathId: PathId, { surface }: Pick<Road, 'surface'>, d: Float64Array, { k, vCap }: { k: Float64Array; vCap: Float64Array }): RacingLine {
+function finish(path: TrackPath, pathId: PathId, { surface, slopes }: Pick<Road, 'surface' | 'slopes'>, d: Float64Array, { k, vCap }: { k: Float64Array; vCap: Float64Array }): RacingLine {
   const n = path.count;
   const closed = path.closed;
   const wrap = (i: number) => (closed ? ((i % n) + n) % n : Math.max(0, Math.min(n - 1, i)));
@@ -400,7 +413,7 @@ function finish(path: TrackPath, pathId: PathId, { surface }: Pick<Road, 'surfac
     slope[i] = (d[b] - d[a]) / (closed ? 4 * (path.length / n) : path.ss[b] - path.ss[a]);
   }
 
-  return { pathId, path, d, k, surface, vCap, corners, slope };
+  return { pathId, path, d, k, surface, vCap, corners, slope, slopes };
 }
 
 /** Time for a run along a line: from a flying start on a lap, from a standstill on an open road. */
@@ -418,7 +431,8 @@ function timeAlong(model: LineModel, path: Road, d: Float64Array): number {
       path.xs[next] - path.tzs[next] * d[next] - path.xs[i] + path.tzs[i] * d[i],
       path.zs[next] + path.txs[next] * d[next] - path.zs[i] - path.txs[i] * d[i],
     );
-    const vNext = Math.min(vCap[next], Math.sqrt(v * v + 2 * accel * (1 - D.sqr(v / vMax)) * ds));
+    const pull = path.slopes ? G * path.slopes.climb[i] : 0;
+    const vNext = Math.min(vCap[next], Math.sqrt(Math.max(0, v * v + 2 * (accel * (1 - D.sqr(v / vMax)) - pull) * ds)));
     t += ds / Math.max(1, (v + vNext) / 2);
     v = vNext;
   }

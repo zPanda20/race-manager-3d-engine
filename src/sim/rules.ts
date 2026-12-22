@@ -91,6 +91,13 @@ export interface RulesPlugin<X = any, S = any> {
   vehicle: VehicleDef;
   /** One per surface name used by the tracks. 'asphalt' is always needed. */
   surfaces: Record<string, SurfaceDef>;
+  /**
+   * Hills and banking change speed and grip: climbs slow the car, descents pull
+   * it on, banking helps or hurts in a bend, and cars are light over a crest and
+   * pressed down in a dip. Default false: they are only seen. Not made for tracks
+   * with jumps (ridges), whose take-off the rules handle themselves.
+   */
+  slopes?: boolean;
   knobs: RaceKnobs;
   setupCar(ctx: SetupContext): CarSetup<X>;
 
