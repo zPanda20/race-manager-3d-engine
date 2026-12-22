@@ -24,7 +24,7 @@ This is the contract games code against. If something isn't described here, it m
 }
 ```
 
-The tag holds the built JavaScript and its types, so there is nothing to compile. The repository is private: whoever installs it (a developer, CI, the host) needs read access to it on GitHub.
+The tag holds the built JavaScript and its types, so there is nothing to compile. The repository is public, so CI and hosts can install it without a token.
 
 | Import | What it has | Runs in |
 |---|---|---|
