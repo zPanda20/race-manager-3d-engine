@@ -16,14 +16,14 @@ const contextFor = (id: string) => {
 };
 before(() => initPhysics());
 
-for (const { track, setup, ...want } of golden.races) {
+for (const { track, setup, director: _d, ...want } of golden.races) {
   test(`${track}, seed ${setup.seed}, ${setup.entries.length} cars, ${setup.weather}: same as ${golden.from}`, () => {
     assert.deepEqual(engineDigest(contextFor(track), setup), want);
   });
 }
 
 test('a RallyX race stepped live is the same race too', () => {
-  const { track, setup, ...want } = golden.races[1];
+  const { track, setup, director: _d, ...want } = golden.races[1];
   const race = createRace(contextFor(track), setup);
   while (!race.finished) step(race);
   assert.deepEqual(timelineDigest(race.timeline()), want);

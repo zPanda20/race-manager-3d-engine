@@ -169,3 +169,4 @@ export function rallycross(config: RallycrossConfig = RALLYCROSS_CONFIG): RulesP
     result: (_race, car) => ({ jokerLap: car.ext.jokerLap }),
   };
 }
+export * from './director.ts';

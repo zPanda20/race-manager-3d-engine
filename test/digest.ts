@@ -14,6 +14,8 @@ export interface Digest {
 }
 
 export interface Golden extends Digest {
+  /** The TV director's running order. */
+  director: string;
   track: string;
   setup: RaceSetup;
 }
@@ -67,4 +69,26 @@ export function timelineDigest(tl: RaceTimeline): Digest {
     eventCount: tl.events.length,
     winner: `car ${tl.results[0].car} in ${tl.results[0].totalTime?.toFixed(3)} s`,
   };
+}
+
+/** What the director makes of a race: camera places, scored moments, shots at 1x, 2x and for one car, and the replays. */
+export function directorDigest(spots: any[], director: any, replays: any): string {
+  const shots = (list: any[]) => list.map((s) => [s.from, s.to, s.cam, s.car, s.spot?.id ?? null, s.moment.kind, s.moment.t]);
+  const clips = (list: any[]) => list.map((i) => [i.from, i.to, i.moment.kind, i.moment.t, i.moment.car]);
+  replays.play(replays.top, director.plan(1));
+  const reel = [];
+  for (let c = replays.update(1 / 30); c; c = replays.update(1 / 30)) if (c.cut) reel.push(...shots([c.shot]));
+  return sha(
+    JSON.stringify([
+      spots.map((s) => [s.id, s.kind, s.x, s.y, s.z, s.aimX, s.aimY, s.aimZ]),
+      director.moments.map((m: any) => [m.kind, m.t, m.from, m.to, m.car, m.rival ?? null, m.ahead, m.behind, m.score]),
+      shots(director.plan(1)),
+      shots(director.plan(2)),
+      shots(director.plan(1, 3)),
+      clips(replays.incidents),
+      clips(replays.instant),
+      clips(replays.top),
+      reel,
+    ]),
+  );
 }

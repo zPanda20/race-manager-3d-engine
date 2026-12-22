@@ -10,9 +10,10 @@
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { trackWorld } from '../src/director.ts';
 import { Track, createRaceContext, initPhysics } from '../src/index.ts';
 import { rallycross } from '../src/rules/rallycross/index.ts';
-import { engineDigest, rallyxDigest, type Golden } from '../test/digest.ts';
+import { directorDigest, engineDigest, rallyxDigest, type Golden } from '../test/digest.ts';
 
 const root = resolve(process.argv[2] ?? '../RallyX-manager');
 const all = process.argv.includes('--all');
@@ -25,6 +26,9 @@ const { drawGrid, DRIVERS, pickField } = await load('src/sim/field.ts');
 const { KNOBS } = await load('src/sim/knobs.ts');
 const { dirtShare } = await load('src/sim/weather.ts');
 const reader = await load('src/sim/timelineReader.ts');
+const { buildCameraSpots } = await load('src/broadcast/cameraSpots.ts');
+const { Director } = await load('src/broadcast/director.ts');
+const { Replays } = await load('src/broadcast/replays.ts');
 await rxPhysics.initPhysics();
 await initPhysics();
 
@@ -43,11 +47,15 @@ for (const def of TRACKS) {
   if (!all && !PICKED.includes(def.id)) continue;
   const track = new RxTrack(def);
   const ctx = createSimContext(track);
+  // Bare ground for the cameras: scenery stays in RallyX.
+  const spots = buildCameraSpots(track, { ...trackWorld(new Track(def)), group: { children: [] } });
   const mine = all ? createRaceContext(new Track(def), rallycross()) : null;
   for (const { seed, cars, laps, weather } of RACES) {
     const entries = drawGrid(pickField(DRIVERS, cars, seed), seed, { weather, dirt: dirtShare(track) });
     const setup = { seed, laps, entries, weather };
-    const golden = { track: def.id, setup, ...rallyxDigest(simulateRace(ctx, setup, KNOBS), reader) };
+    const tl = simulateRace(ctx, setup, KNOBS);
+    const director = new Director(tl, track, spots, [2]);
+    const golden = { track: def.id, setup, ...rallyxDigest(tl, reader), director: directorDigest(spots, director, new Replays(tl, track, spots, director.moments)) };
     out.push(golden);
     if (!mine) continue;
     const got = engineDigest(mine, setup);
