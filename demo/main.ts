@@ -38,7 +38,7 @@ const demo: Demo =
         track: rallyTrack as unknown as TrackDef,
         setup: { ...(golden.races.find((r) => r.track === 'track-01')!.setup as RaceSetup), seed },
         director: RALLYCROSS_DIRECTOR,
-        orders: [['Take the joker', { type: 'joker', value: 'take' }], ['Drive clean', { type: 'aggression', value: 'clean' }], ['Elbows out', { type: 'aggression', value: 'elbows-out' }]],
+        orders: [['Take the joker', { type: 'joker', value: 'take' }], ['Drive clean', { type: 'aggression', value: 'clean' }], ['Elbows out', { type: 'aggression', value: 'elbows' }]],
       }
     : {
         rules: pitRules,

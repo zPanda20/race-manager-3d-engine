@@ -1,0 +1,425 @@
+# API: race-manager-3d-engine
+
+This is the contract games code against. If something isn't described here, it may change without a new minor version. Working examples are in `demo/main.ts` (a whole game loop on one page) and `test/fixtures/pitRules.ts` (open-wheel rules in about 150 lines).
+
+- [Install](#install)
+- [The idea in one minute](#the-idea-in-one-minute)
+- [Running a race live](#running-a-race-live)
+- [Commands](#commands)
+- [Records, replays and restarts](#records-replays-and-restarts)
+- [Simulating a whole race at once](#simulating-a-whole-race-at-once)
+- [Showing a race](#showing-a-race)
+- [Tracks](#tracks)
+- [Rules plug-ins](#rules-plug-ins)
+- [The TV director](#the-tv-director)
+- [Rendering](#rendering)
+- [Determinism](#determinism)
+- [Versions](#versions)
+
+## Install
+
+```json
+"dependencies": {
+  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.1.0"
+}
+```
+
+The tag holds the built JavaScript and its types, so there is nothing to compile. The repository is private: whoever installs it (a developer, CI, the host) needs read access to it on GitHub.
+
+| Import | What it has | Runs in |
+|---|---|---|
+| `race-manager-3d-engine` | simulation, tracks, commands, timelines | Node 20+ and browsers |
+| `race-manager-3d-engine/director` | camera spots, the AI director, replays | Node 20+ and browsers |
+| `race-manager-3d-engine/rules/rallycross` | RallyX's rules, as a reference plug-in | Node 20+ and browsers |
+| `race-manager-3d-engine/render` | cameras, cars, liveries, effects | browsers, with `three` installed |
+
+`three` is an optional peer dependency. Only the client needs it. The package is ESM only.
+
+Units everywhere: metres, seconds, radians, +Y up. Distances along a road are `s`. Distances across it are `d` or `lateral`, positive to the right of the direction of travel. Cars are numbered by their place in `setup.entries`, which is also grid order (0 is pole).
+
+## The idea in one minute
+
+```
+ server (Node)                                             client (browser)
+ Track + RulesPlugin -> createRaceContext
+ createRace(ctx, setup) -> step() 60 times a second
+      | race.info()            once, JSON            ->    new TimelineBuffer(info)
+      | writeFrame(race)       10 to 30 a second     ->    buffer.addFrame(tick, frame)
+      | step().events          as they happen, JSON  ->    buffer.addEvents(events)
+      ^ commands, JSON                               <-    a player presses a button
+                                                           draw the race 1 to 2 s behind buffer.newest
+```
+
+The race is simulated in one place and shown in others. A viewer never simulates: it reads a timeline, whether that is a finished recording or a buffer that is still filling.
+
+## Running a race live
+
+```ts
+import { createRace, createRaceContext, initPhysics, raceResults, step, TICK_RATE, Track, writeFrame } from 'race-manager-3d-engine';
+import type { Command, RaceSetup, RulesPlugin, TrackDef } from 'race-manager-3d-engine';
+
+declare const trackDef: TrackDef; // JSON
+declare const rules: RulesPlugin;
+declare const setup: RaceSetup;
+declare function send(message: unknown): void;
+
+await initPhysics(); // once per process
+const ctx = createRaceContext(new Track(trackDef), rules); // once per track and rules, then reuse it
+const race = createRace(ctx, setup, { frames: 'latest' });
+send({ type: 'race', info: race.info() });
+
+const inbox: Command[] = []; // filled by the players' messages
+const startedAt = Date.now();
+const timer = setInterval(() => {
+  const due = Math.floor(((Date.now() - startedAt) / 1000) * TICK_RATE);
+  while (race.tick < due && !race.finished) {
+    const { events, rejected } = step(race, inbox.splice(0));
+    if (events.length) send({ type: 'events', events });
+    if (rejected.length) send({ type: 'rejected', rejected });
+    if (race.tick % 4 === 0) send({ type: 'frame', tick: race.tick, frame: writeFrame(race) });
+  }
+  if (race.finished) {
+    clearInterval(timer);
+    send({ type: 'results', results: raceResults(race) });
+  }
+}, 1000 / TICK_RATE);
+```
+
+| Function | What it does |
+|---|---|
+| `initPhysics()` | Loads the physics engine. Await it once, before the first race. |
+| `createRaceContext(track, rules)` | Works out racing lines and corner speeds. Slow: about 0.5 to 0.8 s per km. Races can share a context, at the same time too. |
+| `createRace(ctx, setup, { frames })` | Puts the cars on the grid at tick 0. `frames`: `'all'` keeps every frame for a timeline (default), `'latest'` is for a server that streams them, `'none'` leaves out the visual side, for simulating many races quickly. The race is the same with all three. |
+| `step(race, commands?, dt?)` | Runs one tick (1/60 s), or `dt` seconds if that is a whole number of ticks. Returns `{ tick, events, rejected }`. A finished race doesn't move. |
+| `writeFrame(race, out?)` | Every car's place as a `Float32Array`: `carCount * stride` values. Poses are refreshed every second tick, so send frames on even ticks. |
+| `raceResults(race)` | The results as they stand, best first. Final once `race.finished`. |
+| `race.dispose()` | Frees physics memory. Call it if you drop a race before it ends. |
+
+`setup` is plain JSON:
+
+| Field | |
+|---|---|
+| `seed` | Whole number. Decides everything random. |
+| `laps` | Race distance. |
+| `entries` | In grid order, no more than the track's `grid.slots`. Each is `{ driver, calls, livery? }`. |
+| `entries[].driver` | `{ id, team, name, code, number, ratings }`. The engine reads the ratings `pace`, `racecraft`, `aggression`, `consistency` and `starts` (0 to 100). Your rules may read others. |
+| `entries[].calls` | Whatever your rules want decided before the start. |
+| `weather` | Optional text. Your rules give it a meaning. |
+
+**Speed.** A tick with 10 cars takes about 0.1 ms, so one small server can run several races. `step` is synchronous.
+
+**Time.** `race.t` starts at 0 with the cars on the grid. Lights go out at `race.startTime` (`knobs.startHold`). `race.finished` turns true a few seconds after the last car is home.
+
+## Commands
+
+A command is `{ car, type, value?, tick? }`, plain JSON. `car: -1` is for the whole race (a safety car). What `type` and `value` mean is up to your rules.
+
+- `tick` is the tick to apply it in, at its very start. Without one, or if that tick has gone, it goes into the next tick.
+- Commands for the same tick are applied in the order they were given to `step`.
+- A command for a later tick waits in the queue. You don't have to send it again.
+- Refused commands come back in `rejected` as `{ command, reason }` and are not logged. They change nothing, as long as your `command` hook refuses before it changes anything.
+- Applied ones are in `race.log`, with the tick they really got.
+
+The engine doesn't know who sent a command. **Check on the server that this player may command this car.**
+
+## Records, replays and restarts
+
+```ts
+import { raceChecksum, raceRecord, replayRace, step } from 'race-manager-3d-engine';
+import type { Race, RaceContext, RaceRecord } from 'race-manager-3d-engine';
+
+declare const race: Race;
+declare const ctx: RaceContext;
+
+const saved = JSON.stringify(raceRecord(race)); // seed, setup and command log: a few KB
+const again = replayRace(ctx, JSON.parse(saved) as RaceRecord);
+console.log(raceChecksum(again) === raceChecksum(race)); // true
+step(again); // carries on from where the record was made
+```
+
+- Save the record now and then during a race. After a server crash, `replayRace` brings the race back to that tick. It has to run the race again to get there, at roughly 100 times real speed.
+- Commands still waiting for a later tick are not in the record.
+- A record only runs on the same track id, the same rules `id` and `version`, and the same `ENGINE_VERSION`. Anything else throws, rather than giving a different race.
+- `replayRace(...).timeline()` gives the whole race as a recording, for a steward's review or a highlights reel.
+- `raceChecksum(race)` is a fingerprint of the whole state, to check that two machines agree.
+
+## Simulating a whole race at once
+
+`simulateRace(ctx, setup)` runs a race to its end without commands and returns a `RaceTimeline`. That is how RallyX works, and it suits practice sessions, AI-only races and measuring many races (pass `{ frames: 'none' }`).
+
+## Showing a race
+
+Everything on screen reads a `TimelineView`. There are two: `RaceTimeline` (a recording) and `TimelineBuffer` (a live race).
+
+```ts
+import { sampleCar, sampleChannel, standingsAt, TimelineBuffer } from 'race-manager-3d-engine';
+import type { CarResult, RaceEvent, TimelineInfo } from 'race-manager-3d-engine';
+
+declare const info: TimelineInfo;
+declare const message: { tick: number; frame: Float32Array; events: RaceEvent[]; results: CarResult[] };
+
+const buffer = new TimelineBuffer(info, 4); // 4: the server sends every fourth tick
+buffer.addFrame(message.tick, message.frame);
+buffer.addEvents(message.events);
+buffer.finish(message.results); // once, at the end
+
+const t = buffer.newest - 1.5; // what to show now
+const car = sampleCar(buffer, t, 0); // { x, y, z, yaw, speed, steer, flags, lap, route, ... }
+const tower = standingsAt(buffer, t); // [{ car, position, gap, onBranch, finished, retired, ... }]
+const tyre = sampleChannel(buffer, t, 0, 'tyre'); // a value your rules put in every frame
+```
+
+- **Ticks** passed to `addFrame` must be multiples of the second constructor argument. Missed frames are bridged and late ones ignored, so an unreliable connection is fine.
+- **Play smoothly.** Let your own clock run in real time and nudge it towards `buffer.newest - 1.5`. Don't use `newest` directly as above: it moves in jumps.
+- **Joining late.** On the server take `const { events, firstReach } = race.timeline()`, send both with `info`, and pass them as the third constructor argument. Standings and gaps are then right from the first frame. `buffer.from` is the first time there is a picture for.
+- **Frame layout:** `F` gives the index of each value, and your rules' `channels` come after `BASE_STRIDE`. `flags` is a bit field: see `FLAG`.
+- **Size:** 20 cars are about 1.4 KB a frame, so about 20 KB a second at 15 frames a second. Send frames as binary.
+- `leaderLap(view, t)` is the lap to show. `gap` is in seconds.
+
+**Events** are `{ t, tick, type, cars, value?, note? }`. The engine makes these, and rules add their own:
+
+| Type | `cars` | `value` | `note` |
+|---|---|---|---|
+| `lights-out` | | | |
+| `lap` | leader | the lap | |
+| `overtake` | passer, passed | the place gained | |
+| `lead` | new leader, old one | | the branch that did it |
+| `contact` | hitter, hit | closing speed (m/s) | `punt`, `rear`, `front`, `side` |
+| `spin` | spinner, who caused it | | |
+| `mistake` | car | | `wide`, `wide on the dirt` |
+| `failure` | car | the lap | `puncture`, `engine`, `retired` |
+| `penalty` | car | seconds | why |
+| `fastest-lap` | car | seconds | |
+| `finish` | car | the place | |
+| `jump-start`, `stall` | car | | |
+
+`t` is when it happened and `tick` is when the race knew. An overtake only counts once it has held for a while, so its `t` is a few seconds before its `tick`. A viewer 1.5 s behind can therefore get an event whose time has just passed. For pop-ups, go through the events you haven't shown yet rather than looking for ones at the current time.
+
+## Tracks
+
+A track is a JSON `TrackDef`. `new Track(def)` throws with a clear message if it can't work. RallyX's track files load as they are.
+
+```ts
+import type { TrackDef } from 'race-manager-3d-engine';
+
+const track: TrackDef = {
+  id: 'riverside',
+  name: 'Riverside',
+  paths: {
+    // Control points [x, z], about 6 to 10 m apart. The start line is at the first point.
+    main: { closed: true, width: 13, points: [[0, 0], [10, 0], [20, 0], [30, 4]] /* ... */ },
+    pit: { closed: false, width: 9, points: [[-200, 0], [-185, 1], [-170, 4], [-155, 10]] /* ... */, from: { path: 'main' }, to: { path: 'main' } },
+  },
+  surfaces: {}, // asphalt everywhere, or { main: [{ from: 100, to: 250, type: 'gravel' }] }
+  elevation: { plane: { h0: 0, dhdx: 0, dhdz: 0 }, bumps: [] }, // also profiles, ridges (jumps), banks, a bridge
+  grid: { path: 'main', frontRowGap: 6, rowSpacing: 9, perRow: 2, lateralSpacing: 5, stagger: 4, poleSide: 'right', slots: 20 },
+  data: { pitBoxes: { from: 75, spacing: 11 } }, // anything your rules need: the engine ignores it
+};
+```
+
+- **Routes.** `main` is the lap. `start` is an optional spur the grid stands on. **Any other route is a branch**: it leaves the lap and joins it again. A joker is a branch, and so is a pit lane.
+- A pit lane may run past the start line. The lap is counted as the car passes the line, and `track.branch('pit').lineAt` is where that is along the pit lane.
+- A branch should leave and join at a shallow angle, over the lap's road. `test/fixtures/pitTrack.ts` is a complete example.
+- Useful methods: `track.lapLength`, `paths[id].pointAt(s, lateral)`, `paths[id].project(x, z)`, `heightAt(x, z)`, `surfaceAt(path, s)`, `gridSlots()`, `bounds()`, `roadDistance(x, z)`.
+- `cameras` places TV cameras by hand. Any kind you leave out is generated.
+
+## Rules plug-ins
+
+A game's rules are one object: `RulesPlugin<X, S>`. `X` is your state per car (`car.ext`) and `S` your state per race (`race.state`). The full list of hooks, with the order they run in, is in the comments on `RulesPlugin` (your editor shows them; the source is `src/sim/rules.ts`).
+
+```ts
+import { defaultSlip, drawStart } from 'race-manager-3d-engine';
+import type { RaceKnobs, RulesPlugin, SurfaceDef } from 'race-manager-3d-engine';
+
+declare const knobs: RaceKnobs; // chances and sizes of mistakes, passes, contact, failures, starts
+declare const asphalt: SurfaceDef;
+
+interface MyCar { mode: 'save' | 'balanced' | 'push'; tyre: number }
+
+export const openWheel: RulesPlugin<MyCar, { safetyCar: boolean }> = {
+  id: 'openwheel',
+  version: '1', // change it whenever the same race would come out differently
+  vehicle: { length: 5.3, width: 1.9, mass: 800, wheelbase: 3.4, maxSpeed: 88, accel: 12, downforce: 0.0006, followGap: 6.2 },
+  surfaces: { asphalt },
+  knobs,
+  channels: ['tyre'], // sent with every frame
+
+  createState: () => ({ safetyCar: false }),
+  setupCar: ({ entry, rng }) => ({
+    pace: { asphalt: 1 + (entry.driver.ratings.pace - 75) / 1250 },
+    grip: { asphalt: 1 },
+    aggression: entry.driver.ratings.aggression,
+    style: 'balanced',
+    start: drawStart(knobs, rng, entry.driver.ratings.starts),
+    ext: { mode: 'balanced', tyre: 0 },
+  }),
+  slip: () => defaultSlip({ asphalt }),
+
+  command(race, car, { type, value }) {
+    if (type === 'safety-car') {
+      race.state.safetyCar = value === true;
+      race.event('safety-car', [], value === true ? 1 : 0);
+      return true;
+    }
+    if (type !== 'mode' || !car) return 'no such command';
+    if (value !== 'save' && value !== 'balanced' && value !== 'push') return 'no such mode';
+    car.ext.mode = value;
+    return true;
+  },
+  drive(race, car, target) {
+    target.v *= 1 - 0.05 * car.ext.tyre;
+    if (race.state.safetyCar) target.v = Math.min(target.v, 35);
+  },
+  mayPass: (race) => !race.state.safetyCar,
+  channelValues: (_race, car) => [car.ext.tyre],
+};
+```
+
+**What each part is for**
+
+| You want | Use |
+|---|---|
+| Modes, tyre wear, fuel weight, speed limits | `drive`: change `target.v` |
+| Things that change over time (wear, fuel) | `beforeTick`, state in `car.ext` |
+| New tyres, rain | `race.setGrip(car, grip)`, when it changes. Not every tick with new values: use `drive` for gradual loss |
+| The pit lane or a joker | `branches: { pit: { decideAt, lineUpAt, catches } }`, then `takeBranch`, `onBranchIn`, `onBranchOut` |
+| A pit stop | In `drive`, brake with `race.brakingSpeed(car, distance)` down to 0. Set `car.parked = true` while it stands, or the engine takes it for a jam |
+| Asking again after a late call | `race.planBranch(car, null)` and `delete car.branchDecided.pit` |
+| No overtaking | `mayPass` |
+| Penalties, breakdowns, spins | `race.addPenalty`, `race.fail`, `race.startSpin` |
+| Your own contact or failure rules | `onContact`, `failures`. `defaultContact` and `defaultFailures` can be called from them |
+| When the race ends | `isFinished`: for example everyone at the line once the winner is home |
+| News for players and the director | `race.event(type, cars, value?, note?)` |
+| Extra numbers in the results | `result` |
+
+**What rules may change:** `car.ext`, `race.state`, `car.parked`, `car.pace`, `car.aggr`, `car.style`, `race.slip`, `target` in `drive`, and anything through the methods above. In `afterMove` also the vertical motion (`car.y`, `vy`, `air`...). Read everything else, but leave it alone.
+
+**Surfaces.** Give a `SurfaceDef` for every surface name your tracks use. `asphalt` is always needed: it is the surface of any road with no surface listed.
+
+The `rallycross` plug-in shows a complete set: `rallycross(config?)` gives RallyX's rules, and `drawGrid`, `pickField`, `aiCalls` and `defaultCalls` make its entries. Its live commands are `joker` (`'take'`, `'wait'`, `null`) and `aggression` (`'clean'`, `'balanced'`, `'elbows'`).
+
+## The TV director
+
+```ts
+import { buildCameraSpots, Director, DIRECTOR, LiveDirector, Replays, trackWorld } from 'race-manager-3d-engine/director';
+import type { DirectorConfig } from 'race-manager-3d-engine/director';
+import type { RaceTimeline, TimelineBuffer, Track } from 'race-manager-3d-engine';
+
+declare const track: Track;
+declare const buffer: TimelineBuffer;
+declare const recording: RaceTimeline;
+
+const config: DirectorConfig = {
+  ...DIRECTOR,
+  moments: { ...DIRECTOR.moments, 'pit-stop': { score: 7, lead: 1, tail: 4, cams: { pit: 1, heli: 0.6 } } },
+  events: { 'pit-in': (event, add) => add('pit-stop', event.t, event.cars[0]) },
+};
+const spots = buildCameraSpots(track, trackWorld(track));
+
+// Live: call update() every frame.
+const live = new LiveDirector(buffer, track, spots, [], config);
+const shot = live.update(12.5, 1 / 60); // { cam, car, spot, moment, from, to }
+
+// Recorded: the whole race is planned up front.
+const director = new Director(recording, track, spots, [], config);
+const replays = new Replays(recording, track, spots, director.moments, config);
+```
+
+- `trackWorld(track, solids?)` tells the cameras what they can see. Pass your stands and buildings as triangles, so no camera ends up behind one.
+- The fourth argument of both directors is a list of cars to favour a little, such as the player's own.
+- `LiveDirector.update(t, dt, only?)` stays with one car if you pass `only`. It needs at least one frame in the buffer. The further playback is behind `newest`, the earlier it can cut to something.
+- Cameras are named: `chase`, `rear`, `roof`, `heli` and `top` move. `trackside` is the best fixed spot. `start`, `jump` and each branch id (`pit`) are the fixed spots there. To add an onboard, put it in `mounted` here and in `RigOptions.mounts`.
+- `Replays` works on recordings. For an instant replay in a live race, build it on the race so far.
+- `RALLYCROSS_DIRECTOR` (from `rules/rallycross`) is RallyX's config.
+
+## Rendering
+
+The engine draws cars, liveries, effects and moves the camera. The world around the track is the game's own. `createStage` and `buildTrackModel` give a plain one to start with.
+
+```ts
+import { buildTrackModel, CameraRig, CarField, createStage, Effects, liveryLayout, loadCar, RaceCar } from 'race-manager-3d-engine/render';
+import { buildCameraSpots, LiveDirector, trackWorld } from 'race-manager-3d-engine/director';
+import type { DriverDef, TimelineBuffer, Track } from 'race-manager-3d-engine';
+
+declare const canvas: HTMLCanvasElement;
+declare const track: Track;
+declare const buffer: TimelineBuffer;
+declare const drivers: DriverDef[]; // in entry order
+
+const stage = createStage(canvas, track);
+stage.scene.add(buildTrackModel(track));
+const effects = new Effects();
+stage.scene.add(effects.object);
+
+const template = await loadCar('/cars/open-wheel.glb', {
+  livery: { Paint: 1, Paint2: 2 }, // material name -> team colour under the livery
+  layout: liveryLayout({ length: 5.5, width: 2, height: 1.15 }),
+  plates: [{ name: 'nose', center: [0, 0.56, 1.55], normal: [0, 1, 0.2], up: [0, 0, -1], width: 0.34 }],
+});
+const field = new CarField(stage.scene, effects, track);
+field.setCars(
+  await Promise.all(
+    drivers.map(async (driver) => {
+      const car = new RaceCar(template);
+      await car.applyLivery({ image: `/liveries/${driver.team}.png`, paint: '#d8232a', paint2: '#f4f4f1' });
+      car.setNumber(driver.number);
+      return car;
+    }),
+  ),
+);
+
+const spots = buildCameraSpots(track, trackWorld(track));
+const rig = new CameraRig(stage, track, spots, effects);
+const director = new LiveDirector(buffer, track, spots);
+let shown = director.shot;
+rig.cutTo(shown.cam, shown.spot);
+
+export function draw(t: number, dt: number) {
+  const shot = director.update(t, dt);
+  if (shot !== shown) rig.cutTo(shot.cam, shot.spot);
+  shown = shot;
+  stage.resize();
+  field.update(buffer, t, dt);
+  rig.update(buffer, t, shot.car, dt);
+  stage.renderer.render(stage.scene, stage.camera);
+}
+```
+
+**The car model** must follow these conventions. `loadCar` throws and lists what is missing.
+
+- Nodes `Body`, `Wheel_FL`, `Wheel_FR`, `Wheel_RL` and `Wheel_RR`, all inside one parent. Wheels roll on their local X.
+- Metres, +Y up, front faces +Z, origin on the ground under the car's centre. The car's own left is +X.
+- `Body` and its meshes have no offset or rotation of their own, because the livery is projected in the mesh's space.
+- Plainly named materials. UVs aren't needed.
+
+`CarSpec` also takes `lamps` (materials that light up at night, see `setLamps`), `engine` (where smoke comes out) and `prepare(root)`, for changes to one particular model at load time.
+
+**Liveries** are images painted on a 2048 x 1024 template with five panels: left, right, top, front and rear. `liveryLayout(box)` places them for a car of that size. **Decide the box once: changing it moves the panels under every livery already painted.** `carToTemplate(layout, panel, point)` tells you where a point on the car is on the image, for drawing a template. Without an `image`, the car gets a two-colour design. `RALLY_CAR_LAYOUT` is RallyX's and is the default.
+
+**Your own scene.** `CameraRig` only needs a `RigStage`: `camera`, `groundAt(x, z)`, `heightPx()` and optionally `shadowAt(focus, size)`. Pass it instead of a `Stage`.
+
+**Effects.** `effects.dust = '#c77a45'` sets the dust colour and `effects.light` dims smoke at night. `field.wetness` is `'dry'`, `'damp'` or `'wet'`. After a jump in playback call `rig.snap()` and `field.preroll(view, t)`.
+
+`AdaptiveResolution` lowers the resolution on slow machines: call `frame(ms)` once per frame.
+
+## Determinism
+
+The same engine version, track, rules, setup and command log give the same race, bit for bit, in Node and in every browser. The engine keeps its side of that. In your rules:
+
+- Take random numbers from `race.rng`, never `Math.random`. Drawing one more or one fewer changes the rest of the race.
+- Use `dmath` instead of `Math.sin`, `cos`, `atan2`, `exp` and `hypot`, and don't use `Math.pow`, `**` or `Math.log`. Those differ between browsers. `+ - * /`, `Math.sqrt`, `min`, `max`, `abs`, `floor` and `round` are safe.
+- Don't read the clock, and don't look at anything outside `race` and `car`.
+- Keep state in `car.ext` and `race.state`, as plain JSON data. The plug-in object is shared between races.
+
+## Versions
+
+- The tag, the version in `package.json` and `ENGINE_VERSION` are always the same.
+- Until 1.0: a new **minor** version may change this API or how a race comes out, and the release notes say which. A new **patch** version changes neither.
+- A saved record needs the engine version that made it. Before updating the engine in a game, let running races finish. Keep a finished race as its results and, if you want to show it again, its timeline.
+- **Releasing:** raise the version in `package.json` and `ENGINE_VERSION` in a PR. When it lands on `main`, the release workflow tests it, builds it and pushes the tag. The tag points at a commit beside `main` that also has `dist/`. Never move a tag.
+
+## Not in this version
+
+- Safety car bunching, qualifying sessions and formation laps. Rules can slow the field and stop passing, but there is no car for it to queue behind.
+- Changing drivers or adding cars after the start.
+- A car model, tracks, scenery, sound and on-screen graphics. Those belong to each game.
