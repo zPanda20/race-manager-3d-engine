@@ -193,7 +193,7 @@ export function pickCamera({ tl, track, spots, only, config }: Scene, slot: Slot
   for (const [cam, liking] of Object.entries(config.moments[m.kind].cams) as [CamMode, number][]) {
     // Look back from the car in front, forward from the one behind.
     const car = only ?? (cam === 'rear' ? m.ahead : cam === 'chase' || cam === 'roof' ? m.behind : m.car);
-    if (MOVING_CAMS.includes(cam)) {
+    if (MOVING_CAMS.includes(cam) || config.mounted?.includes(cam)) {
       consider(cam, car, null, liking);
       continue;
     }

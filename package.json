@@ -5,27 +5,62 @@
   "license": "UNLICENSED",
   "type": "module",
   "sideEffects": false,
-  "repository": { "type": "git", "url": "git+https://github.com/zPanda20/race-manager-3d-engine.git" },
-  "engines": { "node": ">=20" },
-  "files": ["dist", "docs", "README.md"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zPanda20/race-manager-3d-engine.git"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "README.md"
+  ],
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
-    "./director": { "types": "./dist/director.d.ts", "default": "./dist/director.js" },
-    "./rules/rallycross": { "types": "./dist/rules/rallycross/index.d.ts", "default": "./dist/rules/rallycross/index.js" },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./director": {
+      "types": "./dist/director.d.ts",
+      "default": "./dist/director.js"
+    },
+    "./rules/rallycross": {
+      "types": "./dist/rules/rallycross/index.d.ts",
+      "default": "./dist/rules/rallycross/index.js"
+    },
+    "./render": {
+      "types": "./dist/render.d.ts",
+      "default": "./dist/render.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {
     "clean": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\"",
-    "build": "npm run clean && tsc -p tsconfig.core.json",
+    "build": "npm run clean && tsc -p tsconfig.core.json && tsc -p tsconfig.render.json",
     "typecheck": "tsc -p tsconfig.test.json",
-    "test": "node --import tsx --test \"test/*.test.ts\""
+    "test": "node --import tsx --test \"test/*.test.ts\"",
+    "demo": "vite demo",
+    "build:demo": "vite build demo"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "0.21.0"
   },
+  "peerDependencies": {
+    "three": ">=0.180.0 <1"
+  },
+  "peerDependenciesMeta": {
+    "three": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/three": "^0.187.0",
+    "three": "^0.188.0",
     "tsx": "^4.23.16",
-    "typescript": "^7.1.2"
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
   }
 }

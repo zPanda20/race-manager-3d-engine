@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Race engine demo</title>
+    <style>
+      :root { font: 14px/1.4 system-ui, sans-serif; color: #f4f5f7; }
+      body { margin: 0; overflow: hidden; background: #14171c; }
+      canvas { display: block; width: 100vw; height: 100vh; }
+      .panel { position: absolute; background: #14171ce0; border-radius: 6px; }
+      #tower { top: 16px; left: 16px; width: 214px; padding: 8px 0; }
+      #tower h1 { margin: 0; padding: 2px 12px 8px; font-size: 14px; }
+      #tower button { display: grid; grid-template-columns: 22px 4px 40px 1fr; gap: 8px; align-items: center; width: 100%; padding: 3px 12px; border: 0; background: none; color: inherit; font: inherit; font-variant-numeric: tabular-nums; text-align: left; cursor: pointer; }
+      #tower button:hover { background: #ffffff18; }
+      #tower button[aria-pressed='true'] { background: #ffffff2b; }
+      #tower i { width: 4px; height: 16px; }
+      #tower span:last-child { text-align: right; opacity: 0.8; }
+      #orders { bottom: 16px; left: 16px; right: 16px; padding: 10px 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+      #orders button, #orders select { padding: 6px 12px; border: 1px solid #ffffff40; border-radius: 4px; background: #262b33; color: inherit; font: inherit; cursor: pointer; }
+      #orders button:hover { background: #38404c; }
+      #news { margin-left: auto; opacity: 0.85; }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="tower" class="panel"></div>
+    <div id="orders" class="panel"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

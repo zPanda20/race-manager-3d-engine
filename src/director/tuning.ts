@@ -3,12 +3,12 @@ import type { RaceEvent } from '../sim/types.ts';
 import type { TimelineView } from '../timeline/reader.ts';
 
 /**
- * A camera. `chase`, `rear` and `roof` ride with a car, `heli` flies above.
- * Anything else is a fixed one: `trackside` is whichever spot sees best, and the
+ * A camera. `chase`, `rear` and `roof` ride with a car, `heli` flies beside the
+ * race and `top` looks straight down on it. Anything else is a fixed one: `trackside` is whichever spot sees best, and the
  * others are spots of that kind only (`start`, `jump`, or a branch such as `pit`).
  */
 export type CamMode = string;
-export const MOVING_CAMS: readonly CamMode[] = ['chase', 'rear', 'roof', 'heli'];
+export const MOVING_CAMS: readonly CamMode[] = ['chase', 'rear', 'roof', 'heli', 'top'];
 /** May this camera use a spot of this kind? */
 export const usesSpot = (cam: CamMode, spotKind: string): boolean => !MOVING_CAMS.includes(cam) && (cam === 'trackside' || cam === spotKind);
 
@@ -113,6 +113,8 @@ export interface DirectorConfig {
   replay: typeof REPLAY;
   /** Kinds that always happen at the same place: the next car there would be the same picture again. */
   samePlace: MomentKind[];
+  /** Cameras of the game's own that ride with a car (an onboard; see RigOptions.mounts), so they need no fixed spot. */
+  mounted?: CamMode[];
   /** Readers for the game's own event types, or to replace the engine's. */
   events: Record<string, EventReader>;
 }

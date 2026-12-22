@@ -1,0 +1,6 @@
+{
+  // Everything that draws. Builds on the same source as the core, with the DOM.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "lib": ["ES2022", "DOM", "DOM.Iterable"], "types": [] },
+  "files": ["src/render.ts"]
+}
