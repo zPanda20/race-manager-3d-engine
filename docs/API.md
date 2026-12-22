@@ -408,6 +408,7 @@ The same engine version, track, rules, setup and command log give the same race,
 
 - Take random numbers from `race.rng`, never `Math.random`. Drawing one more or one fewer changes the rest of the race.
 - Use `dmath` instead of `Math.sin`, `cos`, `atan2`, `exp` and `hypot`, and don't use `Math.pow`, `**` or `Math.log`. Those differ between browsers. `+ - * /`, `Math.sqrt`, `min`, `max`, `abs`, `floor` and `round` are safe.
+- Load tracks from JSON files. Points worked out at run time with `Math.sin` differ between browsers, and then so does the race.
 - Don't read the clock, and don't look at anything outside `race` and `car`.
 - Keep state in `car.ext` and `race.state`, as plain JSON data. The plug-in object is shared between races.
 
