@@ -1,0 +1,62 @@
+import { slip } from './types.js';
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+/** Bumps cost time and do damage; a hard hit on the rear quarter can spin a car, and any hard hit can puncture a tyre. */
+export function defaultContact(race, { hitter, victim, closing, kind, punt, across }) {
+    const { rng } = race;
+    const k = race.rules.knobs;
+    race.event('contact', [hitter.idx, victim.idx], closing, punt ? 'punt' : kind);
+    // Bumps cost time; both cars pick up damage.
+    const sev = Math.min(1, closing / 6);
+    hitter.v *= 1 - k.contactSpeedLoss * sev;
+    victim.v *= 1 - k.contactSpeedLoss * 0.6 * sev;
+    victim.unsettleT = Math.max(victim.unsettleT, 0.6 + sev);
+    hitter.passSide = 0;
+    hitter.damage += closing * 0.15;
+    victim.damage += closing * 0.12;
+    // A spin? Mostly when hit at the rear quarter.
+    const vr = victim.entry.driver.ratings;
+    const surface = race.surface(victim);
+    const pSpin = k.spinChance *
+        clamp((closing - 1.5) / 4, 0, 1.25) *
+        (punt ? 1 : 0.25) *
+        (0.6 + (hitter.aggr / 100) * 0.8) *
+        race.rules.surfaces[surface].spins *
+        slip(race.slip.spins, victim.grip[surface]) *
+        (1.2 - (vr.consistency / 100) * 0.4);
+    const u = rng();
+    if (victim.state === 'drive' && u < pSpin) {
+        const dir = across > 0.1 ? -1 : across < -0.1 ? 1 : rng() < 0.5 ? -1 : 1;
+        race.startSpin(victim, dir * (3.5 + rng() * 2.5));
+        race.event('spin', [victim.idx, hitter.idx], victim.lap);
+    }
+    else if (hitter.state === 'drive' && u > 1 - pSpin * 0.12) {
+        race.startSpin(hitter, (rng() < 0.5 ? -1 : 1) * (3 + rng() * 2));
+        race.event('spin', [hitter.idx, victim.idx], hitter.lap);
+    }
+    // A puncture?
+    const pPunc = k.contactPunctureChance * clamp(closing / 6, 0, 1.5);
+    if (!victim.puncture && rng() < pPunc)
+        race.fail(victim, 'puncture');
+    else if (!hitter.puncture && rng() < pPunc * 0.5)
+        race.fail(hitter, 'puncture');
+}
+/** Once a second: the chance of a mechanical failure. */
+export function defaultFailures(race) {
+    const { rng } = race;
+    const k = race.rules.knobs;
+    const raceSeconds = race.setup.laps * (race.rules.lapSeconds ?? 50);
+    for (const c of race.cars) {
+        if (!race.racing(c) || c.lap < 1)
+            continue;
+        const p = (k.failureRate + k.damageFailureFactor * c.damage) * (0.8 + (c.aggr / 100) * 0.4);
+        if (rng() >= p / raceSeconds)
+            continue;
+        const u = rng();
+        if (u < 0.45 && !c.puncture)
+            race.fail(c, 'puncture');
+        else if (u < 0.85 && !c.engine)
+            race.fail(c, 'engine');
+        else
+            race.fail(c, 'retired');
+    }
+}
