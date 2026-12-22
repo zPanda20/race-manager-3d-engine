@@ -1,0 +1,8 @@
+{
+  // The simulation, tracks, timelines, rules and director. No DOM and no Node
+  // types here on purpose: this code has to run in both.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "lib": ["ES2022"], "types": [] },
+  "include": ["src"],
+  "exclude": ["src/render", "src/render.ts"]
+}
