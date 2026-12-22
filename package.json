@@ -10,6 +10,8 @@
   "files": ["dist", "docs", "README.md"],
   "exports": {
     ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./director": { "types": "./dist/director.d.ts", "default": "./dist/director.js" },
+    "./rules/rallycross": { "types": "./dist/rules/rallycross/index.d.ts", "default": "./dist/rules/rallycross/index.js" },
     "./package.json": "./package.json"
   },
   "scripts": {
