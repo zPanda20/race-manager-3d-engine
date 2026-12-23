@@ -1,0 +1,139 @@
+import { replayShot } from './shotPlan.js';
+import { DIRECTOR } from './tuning.js';
+export class Replays {
+    tl;
+    track;
+    spots;
+    config;
+    /** Everything worth replaying on request, in race order. */
+    incidents;
+    /** The few that get an instant replay by themselves. */
+    instant;
+    top;
+    queue = [];
+    index = 0;
+    t = 0;
+    started = false;
+    /** Incidents before this race time have had their chance. */
+    seenTo = 0;
+    constructor(tl, track, spots, moments, config = DIRECTOR) {
+        this.tl = tl;
+        this.track = track;
+        this.spots = spots;
+        this.config = config;
+        const REPLAY = config.replay;
+        this.incidents = group(tl, config, moments.filter((m) => m.score >= (REPLAY.onRequest[m.kind] ?? Infinity)));
+        this.instant = [];
+        for (const i of this.incidents) {
+            if (i.moment.score < (REPLAY.instant[i.moment.kind] ?? Infinity))
+                continue;
+            const last = this.instant[this.instant.length - 1];
+            if (!last || i.moment.t - last.moment.t > REPLAY.apart)
+                this.instant.push(i);
+            // Too close together: keep the bigger one.
+            else if (i.moment.score > last.moment.score)
+                this.instant[this.instant.length - 1] = i;
+        }
+        this.top = topMoments(tl, config, moments);
+    }
+    get active() {
+        return this.queue.length > 0;
+    }
+    /** Which clip of how many. */
+    get clip() {
+        return this.active ? { shot: this.queue[this.index], index: this.index, count: this.queue.length } : null;
+    }
+    /** The incident that is due an instant replay now that a live shot ended at time t, if any. */
+    takeDue(t) {
+        const due = this.instant.filter((i) => i.moment.t > this.seenTo && i.moment.t + 0.8 <= t).pop() ?? null;
+        if (due)
+            this.seenTo = due.moment.t;
+        return due && t - due.moment.t < this.config.replay.stale ? due : null;
+    }
+    /** Playback jumped to t: no replays of what came before. */
+    jumped(t) {
+        this.stop();
+        this.seenTo = t;
+    }
+    /** The last incident that has happened by time t. */
+    lastBefore(t) {
+        return this.incidents.filter((i) => i.moment.t <= t).pop() ?? null;
+    }
+    /** Play clips one after the other. `live` is how the race itself was shown, so replays use another angle. */
+    play(incidents, live) {
+        const shots = [];
+        for (const i of incidents) {
+            const shown = live.find((s) => s.from <= i.moment.t && i.moment.t < s.to) ?? null;
+            shots.push(replayShot({ tl: this.tl, track: this.track, spots: this.spots, config: this.config }, i, shown, shots));
+        }
+        this.queue = shots;
+        this.index = 0;
+        this.started = false;
+    }
+    stop() {
+        this.queue = [];
+        this.index = 0;
+        this.started = false;
+    }
+    /** Move on by `dt` real seconds. Returns what to show, or null when the replay is over. */
+    update(dt) {
+        if (!this.active)
+            return null;
+        if (this.started && this.t >= this.queue[this.index].to) {
+            // The last clip holds its final frame until the caller stops it.
+            if (this.index + 1 >= this.queue.length)
+                return null;
+            this.index++;
+            this.started = false;
+        }
+        const shot = this.queue[this.index];
+        const cut = !this.started;
+        if (cut) {
+            this.started = true;
+            this.t = shot.from;
+            return { t: this.t, passed: 0, shot, cut };
+        }
+        const before = this.t;
+        // Slowest around the key moment.
+        const near = Math.abs(this.t - shot.moment.t) < 0.9;
+        this.t = Math.min(shot.to, this.t + dt * (near ? this.config.replay.slow : this.config.replay.approach));
+        return { t: this.t, passed: this.t - before, shot, cut };
+    }
+}
+/** Contact, spin and puncture in one go are one incident: keep the biggest, and show it from the first to the last. */
+function group(tl, { replay: REPLAY }, moments) {
+    const out = [];
+    const cars = (m) => [m.car, m.rival];
+    for (const m of [...moments].sort((a, b) => a.t - b.t)) {
+        const from = Math.max(0, m.t - REPLAY.before);
+        const to = Math.min(tl.endTime, m.t + REPLAY.after);
+        const last = out[out.length - 1];
+        if (last && m.t - last.moment.t < 2.5 && cars(m).some((c) => c !== undefined && cars(last.moment).includes(c))) {
+            last.to = Math.min(to, last.from + REPLAY.longest);
+            if (m.score > last.moment.score)
+                last.moment = m;
+            continue;
+        }
+        out.push({ moment: m, from, to });
+    }
+    return out;
+}
+/** The best few moments of the race in race order, always ending with the win. */
+function topMoments(tl, config, moments) {
+    const REPLAY = config.replay;
+    const picked = [];
+    const count = new Map();
+    const win = moments.find((m) => m.kind === 'finish' || m.kind === 'photo-finish');
+    let left = group(tl, config, moments.filter((m) => REPLAY.top.includes(m.kind) && (!win || m.t < win.t - 4)));
+    while (left.length && picked.length < REPLAY.topCount - 1) {
+        const worth = (i) => i.moment.score * 0.65 ** (count.get(i.moment.kind) ?? 0);
+        const best = left.reduce((a, b) => (worth(b) > worth(a) ? b : a));
+        count.set(best.moment.kind, (count.get(best.moment.kind) ?? 0) + 1);
+        picked.push(best);
+        left = left.filter((i) => Math.abs(i.moment.t - best.moment.t) > 6);
+    }
+    picked.sort((a, b) => a.moment.t - b.moment.t);
+    if (win)
+        picked.push({ moment: win, from: Math.max(0, win.t - 1.8), to: Math.min(tl.endTime, win.t + 0.9) });
+    return picked;
+}
