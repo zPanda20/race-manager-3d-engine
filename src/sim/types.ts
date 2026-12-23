@@ -141,6 +141,10 @@ export type EngineEventType =
   | 'lap'
   /** [passer, passed]; value = the place gained. Counted once the pass has held, so `t` is a few seconds before `tick`. */
   | 'overtake'
+  /** With `runoff` rules. off: left the road. rejoin: back on it; value = seconds off. barrier: hit one; value = speed into it (m/s). */
+  | 'off'
+  | 'rejoin'
+  | 'barrier'
   /** note: 'wide', 'wide on the dirt'. */
   | 'mistake'
   /** [hitter, hit]; value = closing speed (m/s); note = 'punt' | 'rear' | 'front' | 'side'. */

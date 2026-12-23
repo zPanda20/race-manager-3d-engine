@@ -20,7 +20,7 @@ This is the contract games code against. If something isn't described here, it m
 
 ```json
 "dependencies": {
-  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.2.0"
+  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.3.0"
 }
 ```
 
@@ -187,6 +187,9 @@ const tyre = sampleChannel(buffer, t, 0, 'tyre'); // a value your rules put in e
 | `contact` | hitter, hit | closing speed (m/s) | `punt`, `rear`, `front`, `side` |
 | `spin` | spinner, who caused it | | |
 | `mistake` | car | | `wide`, `wide on the dirt` |
+| `off` | car | the lap | |
+| `rejoin` | car | seconds off | |
+| `barrier` | car | speed into it (m/s) | |
 | `failure` | car | the lap | `puncture`, `engine`, `retired` |
 | `penalty` | car | seconds | why |
 | `fastest-lap` | car | seconds | |
@@ -285,15 +288,17 @@ export const openWheel: RulesPlugin<MyCar, { safetyCar: boolean }> = {
 | The pit lane or a joker | `branches: { pit: { decideAt, lineUpAt, catches } }`, then `takeBranch`, `onBranchIn`, `onBranchOut` |
 | A pit stop | In `drive`, brake with `race.brakingSpeed(car, distance)` down to 0. Set `car.parked = true` while it stands, or the engine takes it for a jam |
 | Hills and banking that change speed and grip | `slopes: true`. See below |
+| Cars that leave the road and come back | `runoff`. See below |
+| Spins that cost time | `recovery`. See below |
 | Asking again after a late call | `race.planBranch(car, null)` and `delete car.branchDecided.pit` |
 | No overtaking | `mayPass` |
 | Penalties, breakdowns, spins | `race.addPenalty`, `race.fail`, `race.startSpin` |
-| Your own contact or failure rules | `onContact`, `failures`. `defaultContact` and `defaultFailures` can be called from them |
+| Your own contact, barrier or failure rules | `onContact`, `onBarrier`, `failures`. `defaultContact`, `defaultBarrier` and `defaultFailures` can be called from them |
 | When the race ends | `isFinished`: for example everyone at the line once the winner is home |
 | News for players and the director | `race.event(type, cars, value?, note?)` |
 | Extra numbers in the results | `result` |
 
-**What rules may change:** `car.ext`, `race.state`, `car.parked`, `car.pace`, `car.aggr`, `car.style`, `race.slip`, `target` in `drive`, and anything through the methods above. In `afterMove` also the vertical motion (`car.y`, `vy`, `air`...). Read everything else, but leave it alone.
+**What rules may change:** `car.ext`, `race.state`, `car.parked`, `car.pace`, `car.aggr`, `car.style`, `race.slip`, `target` in `drive`, and anything through the methods above. They may start a pass with `car.passSide`, `passTarget` and `passTimer`, and cause a mistake with `car.mistakeTimer`, `mistakeDir`, `mistakeLoss` and `mistakeWide`. In `afterMove` also the vertical motion (`car.y`, `vy`, `air`...). Read everything else, but leave it alone.
 
 **Hills and banking.** With `slopes: true`, the road's shape counts in the race. It is off by default, and then a track's heights are only seen.
 
@@ -302,6 +307,36 @@ export const openWheel: RulesPlugin<MyCar, { safetyCar: boolean }> = {
 - Dips press the car onto the road, and crests make it light: less grip for turning and braking.
 
 The racing lines and braking points take all of it into account. It is measured over about 25 m of road, so small wrinkles in a track's height data don't matter. Race the same track with and without it to compare. Change your rules' `version` when you switch it on. Don't use it on tracks with `ridges`: jumps are the rules' own business.
+
+**Leaving the road.** Without `runoff`, the road's edges are walls. With it, a car can run wide, be pushed off or spin off, and there is a barrier further out:
+
+```ts
+import type { RecoveryRules, RunoffRules } from 'race-manager-3d-engine';
+
+const runoff: RunoffRules = {
+  surface: 'grass', // one of your `surfaces`. Give it `dust: true` for dust, and give every car a pace and a grip for it
+  width: (track, s, side) => (track.def.id === 'streets' ? 2 : 15), // metres from the road's edge to the barrier; side: +1 right, -1 left
+  kerb: 0.6, // how far a car's centre may go past the edge before it counts as off
+  speed: 35, // the fastest anyone drives out there (m/s)
+  mistakes: { share: 0.5, from: 1, to: 6 }, // half of the mistakes end 1 to 6 m past the edge
+};
+const recovery: RecoveryRules = {
+  pause: [1, 2.5], // s at a standstill
+  turnRate: 0.9, turnSpeed: 2.5, // then it turns round
+  gap: 2.5, waitSpeed: 5, maxWait: 8, // and, off the road, waits for a gap in the traffic
+  returnSpeed: 12, // before it drives back on
+};
+```
+
+- `car.off` is how far off it is (m), 0 on the road. `race.runWide(car, dir, metres)` sends a car off, for example after a failed pass.
+- A car that is off has the surface's grip, so in a bend it can slide on into the barrier. It comes back beside where it is. Barriers stop short of other parts of the lap, so nobody can cut across to them.
+- Only the lap has run-off. Branches keep their walls, and barriers stop short of a pit lane.
+- `barriersOf(track, runoff.width)` says where the barriers stand, so that you can draw them where the cars hit them.
+- Events: `off`, `rejoin` (value: seconds off) and `barrier` (value: speed into it).
+- `onBarrier(race, car, { speed, along, across })` says how hard and where on the car, in metres ahead of its centre and to its right.
+- With `runoff`, cars also hold their line in fast bends. Without it, a small drift towards the outside is left as it always was, held by the edge of the road, so that older games' races don't change.
+
+`runoff` and `recovery` are separate, and both are off by default. Change your rules' `version` when you switch them on.
 
 **Surfaces.** Give a `SurfaceDef` for every surface name your tracks use. `asphalt` is always needed: it is the surface of any road with no surface listed.
 

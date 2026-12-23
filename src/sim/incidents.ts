@@ -1,5 +1,6 @@
 /** What contact and wear do to cars, unless the rules bring their own. */
-import type { ContactInfo, Race } from './race.ts';
+import type { Car } from './car.ts';
+import type { BarrierInfo, ContactInfo, Race } from './race.ts';
 import { slip } from './types.ts';
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -44,6 +45,15 @@ export function defaultContact(race: Race, { hitter, victim, closing, kind, punt
   const pPunc = k.contactPunctureChance * clamp(closing / 6, 0, 1.5);
   if (!victim.puncture && rng() < pPunc) race.fail(victim, 'puncture');
   else if (!hitter.puncture && rng() < pPunc * 0.5) race.fail(hitter, 'puncture');
+}
+
+/** Hitting a barrier does damage, and a hard hit spins the car. */
+export function defaultBarrier(race: Race, car: Car, { speed, across }: BarrierInfo): void {
+  car.damage += speed * 0.25;
+  if (speed > 6 && car.state === 'drive') {
+    race.startSpin(car, (across > 0 ? -1 : 1) * Math.min(4, speed * 0.3));
+    race.event('spin', [car.idx], car.lap);
+  }
 }
 
 /** Once a second: the chance of a mechanical failure. */
