@@ -1,0 +1,200 @@
+/**
+ * What a game plugs into the engine: its car, its surfaces, its knobs and the
+ * hooks that make its rules. The engine knows how to race; a plug-in knows what
+ * the race is about (jokers and jumps, or pit stops and tyres).
+ *
+ * Determinism is the plug-in's job too:
+ * - draw random numbers from `race.rng` only, never Math.random;
+ * - use `dmath` instead of Math.sin, cos, exp, atan2... (they differ per browser);
+ * - keep per-car state in `car.ext` and per-race state in `race.state`, as plain
+ *   JSON data, and nothing in the plug-in object itself: races share it.
+ */
+import type { Car } from './car.ts';
+import type { Command } from './commands.ts';
+import type { BarrierInfo, ContactInfo, Race } from './race.ts';
+import type { Entry, RaceKnobs, RaceSetup, SlipFactors, SurfaceDef, SurfaceGrip, VehicleDef } from './types.ts';
+import type { RunoffWidth } from '../track/runoff.ts';
+import type { Track } from '../track/track.ts';
+import type { Rng } from '../math/rng.ts';
+/** How cars use a branch. */
+export interface BranchRules {
+    /** Distance before the split at which `takeBranch` is asked, once a lap (m). */
+    decideAt: number;
+    /** Distance before the split at which a car lines up for it (m). */
+    lineUpAt: number;
+    /** A car pushed past the edge of the lap at the split ends up on the branch. If false, the edge is a wall there too. */
+    catches: boolean;
+}
+/** Whoever is asked for a car's place in a race: the draw of the start and everything known before it. */
+export interface SetupContext {
+    track: Track;
+    setup: RaceSetup;
+    entry: Entry;
+    /** Grid place, from 0. */
+    index: number;
+    rng: Rng;
+}
+export type DrivingStyle = 'clean' | 'balanced' | 'elbows';
+/** What a plug-in says about a car before the start. */
+export interface CarSetup<X = any> {
+    /** Pace multiplier per surface, around 1. */
+    pace: Record<string, number>;
+    /** Share of the dry grip per surface. */
+    grip: SurfaceGrip;
+    /** 0-100. */
+    aggression: number;
+    /** How much room the driver leaves others. */
+    style: DrivingStyle;
+    /** See drawStart(). */
+    start: StartDraw;
+    /** The plug-in's own state for this car. Plain JSON data. */
+    ext: X;
+}
+export interface StartDraw {
+    /** Seconds from lights out to moving (negative: a jump start). */
+    reaction: number;
+    /** Multiplies acceleration off the line. */
+    launch: number;
+    jumpStart: boolean;
+    stalled: boolean;
+    wheelspin: boolean;
+}
+/** What a car is aiming for this tick, before traffic. A plug-in may change it. */
+export interface DriveTarget {
+    /** Speed (m/s). 0 stops the car. */
+    v: number;
+    /** Place across the road (m right of the centreline). */
+    d: number;
+    /** On its racing line. Set it to false when `d` is somewhere else. */
+    follow: boolean;
+}
+/** The ground beside the lap: cars can leave the road and come back. */
+export interface RunoffRules {
+    /** What it is made of: a name in `surfaces`. */
+    surface: string;
+    /** Room between the road's edge and the barrier. See barriersOf(). A function of the plug-in's module, not a new one per race. */
+    width: RunoffWidth;
+    /**
+     * How much of that, from the road's edge outwards, is paved like the road (m): the apron of an oval. A car on it
+     * isn't off the road. Default: none.
+     */
+    paved?: RunoffWidth;
+    /** A car's centre can be this far past the road's edge before it counts as off (m). */
+    kerb: number;
+    /** The fastest a driver goes out there (m/s). A car arriving faster has to slow down first, with the grip there is. */
+    speed: number;
+    /** Share of mistakes that end off the road, and how far past its edge they go (m, from and to). */
+    mistakes: {
+        share: number;
+        from: number;
+        to: number;
+    };
+}
+/** How a car gets going again after a spin. */
+export interface RecoveryRules {
+    /** It stands still for this long first (s, from and to). */
+    pause: [number, number];
+    /** Then it turns round, this quickly (rad/s) and at this speed (m/s). */
+    turnRate: number;
+    turnSpeed: number;
+    /** Off the road, it waits until nobody is due within this time (s), driving this slowly (m/s), for this long at most (s). */
+    gap: number;
+    waitSpeed: number;
+    maxWait: number;
+    /** Then it drives back to the road, no faster than this (m/s). */
+    returnSpeed: number;
+}
+/**
+ * The plug-in interface. Only the first group is required. `X` is the type of
+ * `car.ext` and `S` of `race.state`.
+ *
+ * In a tick the hooks run in this order: `command` (for each command stamped
+ * with this tick), `beforeTick`, `failures` (once a second), then per car
+ * `canTakeBranch`/`takeBranch`, `drive` and `mayPass`; then per car, once it has
+ * moved, `onBranchIn`/`onBranchOut`, `onLap`/`onFinish`, `onBarrier` and `afterMove`; then
+ * `onContact` for each new contact, and `afterTick`.
+ */
+export interface RulesPlugin<X = any, S = any> {
+    /** Goes into race records with `version`. Change `version` when the same race would come out differently. */
+    id: string;
+    version: string;
+    vehicle: VehicleDef;
+    /** One per surface name used by the tracks. 'asphalt' is always needed. */
+    surfaces: Record<string, SurfaceDef>;
+    /**
+     * Hills and banking change speed and grip: climbs slow the car, descents pull
+     * it on, banking helps or hurts in a bend, and cars are light over a crest and
+     * pressed down in a dip. Default false: they are only seen. Not made for tracks
+     * with jumps (ridges), whose take-off the rules handle themselves.
+     */
+    slopes?: boolean;
+    /** Let cars leave the lap's road. Without it, the road's edges are walls. Branches always keep theirs. */
+    runoff?: RunoffRules;
+    /** Spins that end at a standstill and take time to recover from. Without it, cars turn round and go quickly. */
+    recovery?: RecoveryRules;
+    knobs: RaceKnobs;
+    setupCar(ctx: SetupContext): CarSetup<X>;
+    /** Branches of the track these rules use, by route id. Others are never taken. */
+    branches?: Record<string, BranchRules>;
+    /** Names of extra values per car in every frame, for the screen (tyre wear, mode...). See `channelValues`. */
+    channels?: string[];
+    /** A usual lap (s). Default 50. Spreads `failureRate` over a race. */
+    lapSeconds?: number;
+    /** A race is called off after this long per lap (s). Default 120. */
+    maxLapSeconds?: number;
+    /** Per-race state, kept as `race.state`. Plain JSON data. */
+    createState?(ctx: {
+        track: Track;
+        setup: RaceSetup;
+        rng: Rng;
+    }): S;
+    /** How strongly lost grip counts at the start. Change `race.slip` later if the weather turns. */
+    slip?(setup: RaceSetup): SlipFactors;
+    beforeTick?(race: Race<X, S>, dt: number): void;
+    afterTick?(race: Race<X, S>, dt: number): void;
+    /**
+     * A command from a player. `car` is null for a race-wide one. Return false, or
+     * a reason, to refuse it; anything else accepts it and puts it in the log.
+     */
+    command?(race: Race<X, S>, car: Car<X> | null, command: Command): boolean | string | void;
+    /** Change what a car aims for: pace, a speed limit, a stop. */
+    drive?(race: Race<X, S>, car: Car<X>, target: DriveTarget): void;
+    /** May this car try to pass that one now? (Not behind a safety car.) */
+    mayPass?(race: Race<X, S>, car: Car<X>, other: Car<X>): boolean;
+    /** The car has moved. Vertical motion goes here (jumps). `dt` is 0 once, on the grid. */
+    afterMove?(race: Race<X, S>, car: Car<X>, dt: number): void;
+    /** May the car still use this branch? Default: yes. */
+    canTakeBranch?(race: Race<X, S>, car: Car<X>, branch: string): boolean;
+    /** Take it this lap? Asked once a lap, `decideAt` m before the split. Default: no. */
+    takeBranch?(race: Race<X, S>, car: Car<X>, branch: string): boolean;
+    /** `forced`: it was pushed there. */
+    onBranchIn?(race: Race<X, S>, car: Car<X>, branch: string, forced: boolean): void;
+    onBranchOut?(race: Race<X, S>, car: Car<X>, branch: string): void;
+    /** A lap is done (not the last one). `car.lap` is already the next. */
+    onLap?(race: Race<X, S>, car: Car<X>, lapTime: number): void;
+    /** Crossing the line: is this car's race over? Default: once it has done every lap. */
+    isFinished?(race: Race<X, S>, car: Car<X>): boolean;
+    /** The car has finished. Penalties for something left undone go here. */
+    onFinish?(race: Race<X, S>, car: Car<X>): void;
+    /** Instead of the engine's defaultContact(). */
+    onContact?(race: Race<X, S>, contact: ContactInfo<X>): void;
+    /** With `runoff`: it hit a barrier. Instead of the engine's defaultBarrier(). The barrier has already stopped it going further. */
+    onBarrier?(race: Race<X, S>, car: Car<X>, hit: BarrierInfo): void;
+    /** Instead of the engine's defaultFailures(). Once a second. */
+    failures?(race: Race<X, S>): void;
+    /** Extra flags for a car's frame: `branchDone`, or bits from RULES_FLAG up. */
+    flags?(race: Race<X, S>, car: Car<X>): number;
+    /** One number per name in `channels`. */
+    channelValues?(race: Race<X, S>, car: Car<X>): number[];
+    /** Goes into the car's result as `extra`. */
+    result?(race: Race<X, S>, car: Car<X>): Record<string, unknown>;
+}
+/** Slip factors that suit most rules: twice the mistakes with no grip left, and so on. */
+export declare function defaultSlip(surfaces: Record<string, SurfaceDef>): SlipFactors;
+/**
+ * Draw a standing start from a driver's `starts` rating and how hard they go for
+ * it. Always draws the same number of random numbers, so the stream stays in step.
+ *
+ * @param slippery multiplies the chance of wheelspin
+ */
+export declare function drawStart(knobs: RaceKnobs, rng: Rng, starts: number, launchCall?: 'safe' | 'normal' | 'big', slippery?: number): StartDraw;
