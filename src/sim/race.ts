@@ -57,6 +57,8 @@ const SNAP_OUT = 0.9;
 const SNAP_BACK = 0.6;
 /** The biggest angle (rad) a car slides at without spinning. */
 const MAX_DRIFT = 0.95;
+/** How fast a car may close on the edge of the road: this much per metre left to it (1/s). */
+const EDGE_CARE = 2;
 /** Off the road, a car moves across with this share of the usual quickness. */
 const LOOSE_STEERING = 0.6;
 /** Car.waitT: not coming back from a spin, and on the way from where it waited to the road. */
@@ -914,7 +916,14 @@ export class Race<X = any, S = any> {
       const hold = c.off > 0 ? LOOSE_STEERING : 1;
       // A slow car can point itself at the road.
       const maxLat = c.off > 0 && c.v < 15 ? Math.min(3.4, 0.28 * c.v + 0.2) : Math.min(3.4, 0.13 * c.v + 0.2) * hold;
-      const want = c.ff + clamp((dT - c.d) * 1.6, -maxLat, maxLat);
+      let want = c.ff + clamp((dT - c.d) * 1.6, -maxLat, maxLat);
+      if (this.barriers && c.path === 'main') {
+        // The line's own swing can carry a car that is well beside it off the road,
+        // say one that held its side out of the pits. Its driver sees the edge coming.
+        const edge = path.width / 2 - vehicle.width / 2;
+        const side = Math.sign(want);
+        if (Math.abs(dT) <= edge && side * c.d > 0) want = side * Math.min(Math.abs(want), Math.max(0, EDGE_CARE * (edge - Math.abs(c.d))));
+      }
       // Tyres hold a shove back harder than a driver moves over.
       const maxStep = (c.dDot * (want - c.dDot) < 0 ? 10 : 7) * hold * dt + Math.abs(ffStep);
       c.dDot += clamp(want - c.dDot, -maxStep, maxStep);

@@ -146,6 +146,39 @@ const clumsy: typeof rules = {
   },
 };
 
+test('a line that swings across does not carry a car already on that side off the road', () => {
+  // As when a car out of the pits, still on its own side, picks up the line for the next bend.
+  let hold = true;
+  const holding: typeof rules = {
+    ...calm,
+    drive(race, car, target) {
+      calm.drive?.(race, car, target);
+      if (!hold || car.path !== 'main') return;
+      target.d = half - 1.6;
+      target.follow = false;
+    },
+  };
+  const race = alone(150, { ...ctx, rules: holding, slower: new Map() });
+  hold = false;
+  const [car] = race.cars;
+  assert.ok(car.d > half - 2.5);
+  const { main } = car.lines.lines;
+  const from = car.i;
+  const d = main.d.slice();
+  const slope = main.slope.slice();
+  for (let n = 0; n < 40; n++) {
+    d[from + n] = -4 + n * 0.2;
+    slope[from + n] = 0.2;
+  }
+  car.lines = { ...car.lines, lines: { ...car.lines.lines, main: { ...main, d, slope } } };
+  let widest = 0;
+  until(race, () => {
+    widest = Math.max(widest, Math.abs(car.d));
+    return car.i > from + 80;
+  });
+  assert.ok(widest < half, `${widest} m from the middle`);
+});
+
 test('whole races come home, and replay to the bit', () => {
   const context = { ...ctx, rules: clumsy, slower: new Map() };
   let offs = 0;
