@@ -179,9 +179,8 @@ function quickestLine(model: LineModel, road: Road): Float64Array {
 function roadOf(model: LineModel, track: Track, pathId: PathId, slopes = model.slopes ? measureSlopes(model, track, pathId) : null): Road {
   const path = track.paths[pathId];
   const { closed, count, xs, zs, txs, tzs } = path;
-  const hw = path.width / 2 - EDGE_MARGIN;
   const surface = Array.from(path.ss, (s) => track.surfaceAt(pathId, s));
-  return { closed, count, xs, zs, txs, tzs, surface, lo: new Float64Array(count).fill(-hw), hi: new Float64Array(count).fill(hw), slopes };
+  return { closed, count, xs, zs, txs, tzs, surface, lo: path.halves.map((half) => EDGE_MARGIN - half), hi: path.halves.map((half) => half - EDGE_MARGIN), slopes };
 }
 
 /** The racing line for a route on its own. */

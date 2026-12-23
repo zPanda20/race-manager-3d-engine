@@ -28,10 +28,12 @@ export interface CameraWorld {
 
 export function trackWorld(track: Track, solids: Solid[] = []): CameraWorld {
   const { bridge } = track.def.elevation;
+  const { main } = track.paths;
+  const deckHalf = bridge ? main.halfAt(main.project(bridge.x, bridge.z).s) : 0;
   return {
     groundAt: (x, z) => track.heightAt(x, z),
     roadHeightAt(x, z) {
-      const onDeck = bridge && Math.abs((x - bridge.x) * -bridge.dirZ + (z - bridge.z) * bridge.dirX) <= track.paths.main.width / 2;
+      const onDeck = bridge && Math.abs((x - bridge.x) * -bridge.dirZ + (z - bridge.z) * bridge.dirX) <= deckHalf;
       return ((onDeck ? bridgeHeight(bridge, x, z) : null) ?? track.heightAt(x, z)) + roadLift('main');
     },
     solids,

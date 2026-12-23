@@ -90,6 +90,34 @@ test('a car that runs wide goes off, and comes back near there', () => {
   race.dispose();
 });
 
+test('a paved apron counts as road, up to its edge', () => {
+  const race = alone(60, { ...calmCtx, rules: { ...calm, runoff: { ...runoff, paved: (_, __, side) => (side < 0 ? 7 : 0) } } });
+  const [car] = race.cars;
+  race.runWide(car, -1, 4);
+  until(race, () => -car.d > half + 2);
+  until(race, () => Math.abs(car.d) < half);
+  assert.ok(!race.events.some((e) => e.type === 'off'));
+  race.runWide(car, -1, 11);
+  until(race, () => car.off > 0);
+  assert.ok(-car.d > half + 7);
+  race.dispose();
+});
+
+test('cars use the whole width where the road gets wider, and no more than there is', () => {
+  const { main } = pitTrack.paths;
+  const wide = new Track({ ...pitTrack, paths: { ...pitTrack.paths, main: { ...main, widths: [[0, 20], [track.lapLength / 2, 10]] } } });
+  const context = createRaceContext(wide, calm);
+  const { path, d } = context.lines.main;
+  let most = 0;
+  d.forEach((at, i) => {
+    assert.ok(Math.abs(at) <= path.halves[i] - 1.69);
+    most = Math.max(most, Math.abs(at));
+  });
+  assert.ok(most > main.width / 2);
+  const { left, right } = barriersOf(wide, runoff.width);
+  path.halves.forEach((h, i) => assert.ok(left[i] >= h - 0.3 && right[i] >= h - 0.3));
+});
+
 test('a spin off the road ends at a standstill, takes time, and rejoins beside where it stopped', () => {
   const race = alone(60);
   const [car] = race.cars;

@@ -146,13 +146,12 @@ interface Mouth {
 function mouthOf(main: TrackPath, branch: Branch, end: 'out' | 'in'): Mouth {
   const road = branch.path;
   const junction = branch[end].mainS;
-  const apart = (main.width + road.width) / 2;
   let hint = junction;
   for (let j = 0; j < road.count; j++) {
     const i = end === 'out' ? j : road.count - 1 - j;
     const p = main.project(road.xs[i], road.zs[i], hint, 8);
     hint = p.s;
-    if (p.dist < apart) continue;
+    if (p.dist < main.halfAt(p.s) + road.halves[i]) continue;
     const L = main.length;
     const len = end === 'out' ? p.s - junction : junction - p.s;
     return { len: ((len % L) + L) % L, side: Math.sign(p.lateral) };
@@ -611,7 +610,7 @@ export class Race<X = any, S = any> {
   private decide(c: Car, dt: number) {
     const line = this.line(c);
     const path = this.pathOf(c);
-    const hw = path.width / 2 - 1.1;
+    const hw = path.halfAt(c.s) - 1.1;
     let vT = this.baseSpeed(c);
 
     // Default: on the line, moving across the road with it.
@@ -743,7 +742,7 @@ export class Race<X = any, S = any> {
     if (c.mistakeTimer > 0) {
       c.mistakeTimer -= dt;
       if (c.mistakeWide > 0 && this.barriers && c.path === 'main') {
-        dTarget = c.mistakeDir * (path.width / 2 + c.mistakeWide);
+        dTarget = c.mistakeDir * (path.halfAt(c.s) + c.mistakeWide);
         follow = false;
       } else dTarget = clamp(dTarget + c.mistakeDir * 3.5, -hw, hw);
       vT *= 1 - c.mistakeLoss;
@@ -777,7 +776,7 @@ export class Race<X = any, S = any> {
       } else {
         c.waitT += dt;
         vT = Math.min(vT, waitSpeed);
-        dTarget = Math.sign(c.d) * Math.max(Math.abs(c.d), path.width / 2 + this.rules.runoff!.kerb + 1.5);
+        dTarget = Math.sign(c.d) * Math.max(Math.abs(c.d), this.offRoadAt(c) + 1.5);
         follow = false;
       }
     }
@@ -920,7 +919,7 @@ export class Race<X = any, S = any> {
       if (this.barriers && c.path === 'main') {
         // The line's own swing can carry a car that is well beside it off the road,
         // say one that held its side out of the pits. Its driver sees the edge coming.
-        const edge = path.width / 2 - vehicle.width / 2;
+        const edge = path.halfAt(c.s) - vehicle.width / 2;
         const side = Math.sign(want);
         if (Math.abs(dT) <= edge && side * c.d > 0) want = side * Math.min(Math.abs(want), Math.max(0, EDGE_CARE * (edge - Math.abs(c.d))));
       }
@@ -1044,7 +1043,7 @@ export class Race<X = any, S = any> {
   private controlRetired(c: Car, dt: number) {
     const sp = D.hypot(c.vx, c.vz);
     const next = Math.max(0, sp - 4 * dt);
-    const hw = this.pathOf(c).width / 2 - 1.2;
+    const hw = this.pathOf(c).halfAt(c.s) - 1.2;
     const side = c.d >= 0 ? 1 : -1;
     // Off the road altogether, where there is room.
     const edge = this.barriers && c.path === 'main' ? Math.max(hw, this.barrierAt(c, side) - 1.6) : hw;
@@ -1088,7 +1087,7 @@ export class Race<X = any, S = any> {
     c.mistakeDir = Math.sign(dir) || 1;
     c.mistakeWide = Math.max(0, metres);
     // Long enough to get there from where it is on the road.
-    const across = c.mistakeDir * (this.pathOf(c).width / 2 + c.mistakeWide) - c.d;
+    const across = c.mistakeDir * (this.pathOf(c).halfAt(c.s) + c.mistakeWide) - c.d;
     c.mistakeTimer = Math.max(1.8, Math.abs(across) / 3 + 0.6);
     c.passSide = 0;
   }
@@ -1204,7 +1203,7 @@ export class Race<X = any, S = any> {
     if (c.phaseT > 0) c.phaseT -= dt;
 
     // Road edges: barriers stop the car going wider, with a scrape.
-    const hwHard = path.width / 2 - 0.75;
+    const hwHard = path.halfAt(c.s) - 0.75;
     const mouth = Math.abs(c.d) > hwHard ? this.branchRoadAt(c) : null;
     if (this.barriers && c.path === 'main' && !mouth) this.runoff(c, p, hwHard, dt);
     else if (Math.abs(c.d) > hwHard && c.state !== 'retired' && !(mouth && mouth.over <= 0)) {
@@ -1212,7 +1211,7 @@ export class Race<X = any, S = any> {
       const onBranch = mouth !== null && mouth.over < Math.abs(c.d) - hwHard;
       const e = onBranch ? mouth.path.sample(mouth.s) : p;
       const side = Math.sign(onBranch ? mouth.lateral : c.d);
-      const nd = side * (onBranch ? mouth.path.width / 2 - 0.75 : hwHard);
+      const nd = side * (onBranch ? mouth.path.halfAt(mouth.s) - 0.75 : hwHard);
       const outward = side * (c.vx * -e.tz + c.vz * e.tx);
       // Straight back towards the centreline point it is beside. Using the smoothed
       // normal instead would shift it along the route, which on the inside of a
@@ -1290,17 +1289,23 @@ export class Race<X = any, S = any> {
     c.onWall = true;
   }
 
+  /** How far from the lap's centreline a car's centre can be, on its side, before it is off the road (m): past any paved apron and the kerb. */
+  private offRoadAt(c: Car): number {
+    const { paved, kerb } = this.rules.runoff!;
+    return this.track.paths.main.halfAt(c.s) + (paved ? paved(this.track, c.s, c.d >= 0 ? 1 : -1) : 0) + kerb;
+  }
+
   /** Keep track of whether it is off the lap's road, and report it. `beside`: next to a branch's split or merge, where the two roads are one. */
   private noteOff(c: Car, path: TrackPath, beside: boolean) {
     const was = c.off;
-    c.off = c.path === 'main' && !beside ? Math.max(0, Math.abs(c.d) - path.width / 2 - this.rules.runoff!.kerb) : 0;
+    c.off = c.path === 'main' && !beside ? Math.max(0, Math.abs(c.d) - this.offRoadAt(c)) : 0;
     if (c.off > 0) {
       if (was <= 0 && !c.offTold) c.offSince = this.t;
       if (c.off > 0.5 && !c.offTold && this.racing(c)) {
         c.offTold = true;
         this.event('off', [c.idx], c.lap);
       }
-    } else if (c.offTold && c.state === 'drive' && Math.abs(c.d) < path.width / 2) {
+    } else if (c.offTold && c.state === 'drive' && Math.abs(c.d) < path.halfAt(c.s)) {
       c.offTold = false;
       if (this.racing(c)) this.event('rejoin', [c.idx], this.t - c.offSince);
     }
@@ -1333,12 +1338,13 @@ export class Race<X = any, S = any> {
     for (const way of this.ways) {
       if (!way.rules.catches) continue;
       const { out } = way.mouths;
-      const over = d * out.side - (this.pathOf(c).width / 2 - 0.75);
+      const over = d * out.side - (this.pathOf(c).halfAt(c.s) - 0.75);
       if (over <= 0) continue;
       const past = c.s - way.branch.out.mainS;
       if (past < 0 || past > out.len + 2) continue;
       const road = way.branch.path;
-      if (road.project(c.x, c.z, past, 25).dist > road.width / 2 + 1) continue;
+      const on = road.project(c.x, c.z, past, 25);
+      if (on.dist > road.halfAt(on.s) + 1) continue;
       if (over > 2.5 || over / 2.5 > (out.len - past) / Math.max(4, c.v)) return way;
     }
     return null;
@@ -1362,7 +1368,7 @@ export class Race<X = any, S = any> {
       else if (before >= 0 && before <= back.len + 2 && c.d * back.side > 0) hint = path.length - before;
       else continue;
       const q = path.project(c.x, c.z, hint, 25);
-      return { path, s: q.s, lateral: q.lateral, over: q.dist - (path.width / 2 - 0.75) };
+      return { path, s: q.s, lateral: q.lateral, over: q.dist - (path.halfAt(q.s) - 0.75) };
     }
     return null;
   }
@@ -1379,7 +1385,7 @@ export class Race<X = any, S = any> {
     const uz = sp > 0.5 ? c.vz / sp : D.cos(c.yaw);
     const h0 = track.heightOn(c.path, c.s, c.x, c.z);
     // Beside the road the ground is a little lower than the road's surface.
-    const beside = this.barriers && c.path === 'main' ? clamp((Math.abs(c.d) - track.paths.main.width / 2) / 4, 0, 1) : 0;
+    const beside = this.barriers && c.path === 'main' ? clamp((Math.abs(c.d) - (this.offRoadAt(c) - this.rules.runoff!.kerb)) / 4, 0, 1) : 0;
     if (!c.air) c.y = h0 + roadLift(c.path) * (1 - beside);
     if (dt === 0) return;
     const slope = (track.heightOn(c.path, c.s, c.x + ux * 1.5, c.z + uz * 1.5) - track.heightOn(c.path, c.s, c.x - ux * 1.5, c.z - uz * 1.5)) / 3;

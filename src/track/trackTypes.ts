@@ -26,6 +26,11 @@ export interface TrackPathDef {
   closed: boolean;
   /** Road width (m). */
   width: number;
+  /**
+   * Where the road is wider or narrower than that: [distance along the route, width] pairs (m), in order. Between two
+   * of them the width changes evenly; on a closed route the last leads round to the first. The centreline stays the middle.
+   */
+  widths?: [number, number][];
   /** Control points [x, z] (m), about 6 m apart. A Catmull-Rom spline runs through them. */
   points: [number, number][];
   /** Where an open path leaves another path (a branch) ... */
@@ -46,7 +51,7 @@ export interface ElevationDef {
   /** Smooth bumps (h > 0) or hollows (h < 0): h * exp(-(d / r)^2). */
   bumps: { x: number; z: number; r: number; h: number }[];
   /**
-   * Road heights (m) along each route, evenly spaced from its start to its end (round to its start again on a
+   * Road heights (m) along each route (and each of the track's other `roads`), evenly spaced from its start to its end (round to its start again on a
    * closed one). The ground follows them on and beside the road, level from side to side (roadProfile.ts).
    */
   profiles?: Partial<Record<PathId, number[]>>;
@@ -153,6 +158,12 @@ export interface TrackDef {
   notes?: string;
   metresPerDrawingPx?: number;
   paths: { main: TrackPathDef; start?: TrackPathDef; [branch: string]: TrackPathDef | undefined };
+  /**
+   * Other roads that are there but not raced on, such as the rest of an oval that the lap only uses in part. They are
+   * drawn, the ground follows them where `elevation.profiles` gives their heights, and nothing is placed on them.
+   * Their names must differ from the routes'.
+   */
+  roads?: Record<string, TrackPathDef>;
   /** Surface runs per path, by distance. Anything not listed is asphalt. */
   surfaces: Partial<Record<PathId, SurfaceRun[]>>;
   elevation: ElevationDef;

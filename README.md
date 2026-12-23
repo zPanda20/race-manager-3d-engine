@@ -20,7 +20,7 @@ Game rules are **plug-ins**:
 ## Using it
 
 ```json
-"race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.3.0"
+"race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.4.0"
 ```
 
 **[docs/API.md](docs/API.md) is the contract games code against.** It runs in Node (game servers) and in the browser.

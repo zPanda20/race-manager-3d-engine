@@ -5,7 +5,8 @@
  */
 import * as THREE from 'three';
 import { roadLift, type Track } from '../track/track.ts';
-import type { PathId, SurfaceType } from '../track/trackTypes.ts';
+import type { TrackPath } from '../track/trackPath.ts';
+import type { SurfaceType } from '../track/trackTypes.ts';
 
 export interface TrackModelOptions {
   ground?: THREE.ColorRepresentation;
@@ -18,14 +19,16 @@ export interface TrackModelOptions {
 
 const SURFACES: Record<SurfaceType, string> = { asphalt: '#4a4d52', tarmac: '#4a4d52', gravel: '#b08a5a', dirt: '#a67c4e', ice: '#cfe3ea' };
 const STEP = 2;
+/** Roads that aren't raced on lie a little lower than those that are (roadLift). */
+const OTHER_LIFT = 0.1;
 
 export function buildTrackModel(track: Track, { ground = '#6f9a55', surfaces = {}, lines = '#f2f2ee', margin = 250 }: TrackModelOptions = {}): THREE.Group {
   const group = new THREE.Group();
   group.name = 'Track';
   const colours = { ...SURFACES, ...surfaces };
   group.add(buildGround(track, ground, margin));
-  for (const id of track.routes) {
-    const p = track.paths[id];
+  const roads = [...track.routes.map((id) => [id, track.paths[id]] as const), ...Object.entries(track.otherRoads)];
+  for (const [id, p] of roads) {
     const bySurface = new Map<SurfaceType, number[]>();
     const edge: number[] = [];
     const steps = Math.ceil(p.length / STEP);
@@ -33,12 +36,16 @@ export function buildTrackModel(track: Track, { ground = '#6f9a55', surfaces = {
       const [a, b] = [(i * p.length) / steps, ((i + 1) * p.length) / steps];
       const type = track.surfaceAt(id, (a + b) / 2);
       if (!bySurface.has(type)) bySurface.set(type, []);
-      ribbon(track, id, a, b, -p.width / 2, p.width / 2, 4, 0, bySurface.get(type)!);
+      const lift = id in track.otherRoads ? OTHER_LIFT : roadLift(id);
+      const [ha, hb] = [p.halfAt(a), p.halfAt(b % p.length)];
+      ribbon(track, id, p, a, b, [-ha, ha], [-hb, hb], 4, lift, bySurface.get(type)!);
       // Branches lie over the lap where they meet it, so only the lap gets lines there.
-      if (id !== 'main' && onOther(track, id, (a + b) / 2)) continue;
+      if (id !== 'main' && !(id in track.otherRoads) && onLap(track, p, (a + b) / 2)) continue;
       for (const side of [-1, 1]) {
-        const d = side * (p.width / 2 - 0.35);
-        ribbon(track, id, a, b, d - 0.15, d + 0.15, 1, 0.015, edge);
+        const [da, db] = [side * (ha - 0.35), side * (hb - 0.35)];
+        // No lines across another road: the lap's where it turns off an oval, the oval's under the lap.
+        if (crosses(track, id, ...p.pointAt((a + b) / 2, (da + db) / 2))) continue;
+        ribbon(track, id, p, a, b, [da - 0.15, da + 0.15], [db - 0.15, db + 0.15], 1, lift + 0.015, edge);
       }
     }
     for (const [type, positions] of bySurface) group.add(flat(positions, colours[type] ?? SURFACES.asphalt, `Road_${id}_${type}`));
@@ -47,33 +54,49 @@ export function buildTrackModel(track: Track, { ground = '#6f9a55', surfaces = {
 
   const marks: number[] = [];
   const { main } = track.paths;
-  ribbon(track, 'main', 0, 0.8, -main.width / 2, main.width / 2, 6, 0.03, marks);
+  const across: Span = [-main.halfAt(0), main.halfAt(0)];
+  ribbon(track, 'main', main, 0, 0.8, across, across, 6, roadLift('main') + 0.03, marks);
   const { path } = track.def.grid;
   const p = track.paths[path];
   for (const slot of track.gridSlots()) {
     const { s, lateral: d } = p.project(slot.x, slot.z);
-    ribbon(track, path, s + 2.6, s + 2.8, d - 1.2, d + 1.2, 1, 0.03, marks);
+    ribbon(track, path, p, s + 2.6, s + 2.8, [d - 1.2, d + 1.2], [d - 1.2, d + 1.2], 1, roadLift(path) + 0.03, marks);
   }
   group.add(flat(marks, lines, 'Marks'));
   return group;
 }
 
 /** Is this point of a branch or spur on the lap's own road? */
-function onOther(track: Track, id: PathId, s: number): boolean {
-  const [x, z] = track.paths[id].pointAt(s);
-  return Math.abs(track.paths.main.project(x, z).dist) < (track.paths.main.width + track.paths[id].width) / 2;
+function onLap(track: Track, road: TrackPath, s: number): boolean {
+  const { main } = track.paths;
+  const at = main.project(...road.pointAt(s));
+  return at.dist < main.halfAt(at.s) + road.halfAt(s);
 }
 
-/** Two triangles per cell between distances a and b and offsets d0 and d1, laid on the road. */
-function ribbon(track: Track, id: PathId, a: number, b: number, d0: number, d1: number, across: number, up: number, out: number[]) {
-  const p = track.paths[id];
+/** Does a line of this road at (x, z) run over the lap, or the lap's over a road that isn't raced on? Along a shared edge it doesn't. */
+function crosses(track: Track, id: string, x: number, z: number): boolean {
+  if (id !== 'main' && !(id in track.otherRoads)) return false;
+  const over = id === 'main' ? Object.values(track.otherRoads) : [track.paths.main];
+  // Where two edges run together, the lap's line is the one that shows.
+  const inside = id === 'main' ? 0.8 : -0.5;
+  return over.some((road) => {
+    const at = road.project(x, z);
+    return at.dist < road.halfAt(at.s) - inside;
+  });
+}
+
+/** From one place across the road to another (m, right of the centreline). */
+type Span = [number, number];
+
+/** Two triangles per cell between distances a and b, laid on the road: across `from` at a, and `to` at b. */
+function ribbon(track: Track, id: string, p: TrackPath, a: number, b: number, from: Span, to: Span, across: number, up: number, out: number[]) {
   const at = (s: number, d: number) => {
     const [x, z] = p.pointAt(p.closed ? p.wrap(s) : s, d);
-    return [x, track.heightOn(id, p.closed ? p.wrap(s) : s, x, z) + roadLift(id) + up, z];
+    return [x, track.heightOn(id, p.closed ? p.wrap(s) : s, x, z) + up, z];
   };
+  const place = ([d0, d1]: Span, k: number) => d0 + ((d1 - d0) * k) / across;
   for (let k = 0; k < across; k++) {
-    const [l, r] = [d0 + ((d1 - d0) * k) / across, d0 + ((d1 - d0) * (k + 1)) / across];
-    const [q0, q1, q2, q3] = [at(a, l), at(a, r), at(b, l), at(b, r)];
+    const [q0, q1, q2, q3] = [at(a, place(from, k)), at(a, place(from, k + 1)), at(b, place(to, k)), at(b, place(to, k + 1))];
     out.push(...q0, ...q1, ...q2, ...q2, ...q1, ...q3);
   }
 }

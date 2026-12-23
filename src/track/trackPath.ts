@@ -31,9 +31,26 @@ export interface PathProjection {
 
 const STEP = 1; // metres between polyline samples
 
+/** The width at s from [distance, width] pairs. `lap`: the length of a closed route, 0 for an open one. */
+function widthOn(widths: [number, number][], s: number, lap: number): number {
+  const next = widths.findIndex(([at]) => at > s);
+  const last = widths.length - 1;
+  let [a, b] = [widths[next - 1], widths[next]];
+  if (next <= 0) {
+    // Before the first pair or past the last one: round the start line, if there is a way round.
+    if (lap === 0) return widths[next === 0 ? 0 : last][1];
+    a = next === 0 ? [widths[last][0] - lap, widths[last][1]] : widths[last];
+    b = next === 0 ? widths[0] : [widths[0][0] + lap, widths[0][1]];
+  }
+  return a[1] + ((b[1] - a[1]) * (s - a[0])) / (b[0] - a[0] || 1);
+}
+
 export class TrackPath {
   readonly closed: boolean;
+  /** The usual width (m). Where it matters where on the route you are, use halfAt(). */
   readonly width: number;
+  /** Half the road's width (m) at each sample. */
+  readonly halves: Float64Array;
   readonly length: number;
   readonly count: number;
   readonly xs: Float64Array;
@@ -65,6 +82,9 @@ export class TrackPath {
       this.ss[i] = s;
     }
     this.length = this.closed ? s + D.hypot(pts[0][0] - pts[n - 1][0], pts[0][1] - pts[n - 1][1]) : s;
+
+    this.halves = new Float64Array(n).fill(def.width / 2);
+    if (def.widths?.length) for (let i = 0; i < n; i++) this.halves[i] = widthOn(def.widths, this.ss[i], this.closed ? this.length : 0) / 2;
 
     const idx = (i: number) => (this.closed ? ((i % n) + n) % n : Math.max(0, Math.min(n - 1, i)));
     for (let i = 0; i < n; i++) {
@@ -120,6 +140,11 @@ export class TrackPath {
   /** Index of the sample at or before s. */
   indexAt(s: number): number {
     return this.locate(s)[0];
+  }
+
+  /** Half the road's width (m) at s: how far the edges are from the centreline. */
+  halfAt(s: number): number {
+    return this.halves[this.locate(s)[0]];
   }
 
   sample(s: number, out: PathSample = { x: 0, z: 0, tx: 1, tz: 0, k: 0 }): PathSample {

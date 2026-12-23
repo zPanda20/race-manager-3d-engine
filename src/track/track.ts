@@ -4,7 +4,7 @@
  */
 import { RoadProfile } from './roadProfile.ts';
 import { TrackPath } from './trackPath.ts';
-import type { BankDef, BridgeDef, PathId, RidgeDef, SurfaceType, TrackDef } from './trackTypes.ts';
+import type { BankDef, BridgeDef, PathId, RidgeDef, SurfaceType, TrackDef, TrackPathDef } from './trackTypes.ts';
 import * as D from '../math/dmath.ts';
 
 const smoothstep = (t: number) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
@@ -112,6 +112,8 @@ export class Track {
   /** Every route: `main`, then the branches, then `start` if there is one. */
   readonly routes: PathId[];
   readonly branches: Branch[];
+  /** Roads that are there but not raced on, by name. */
+  readonly otherRoads: Record<string, TrackPath>;
   /** Where the start spur joins the lap (null when the grid is on the lap itself). */
   readonly startJoin: Junction | null;
   /** Levels the roads across, on tracks that give their heights. */
@@ -125,9 +127,10 @@ export class Track {
     const ids = Object.keys(def.paths).filter((id) => def.paths[id]);
     this.routes = ['main', ...ids.filter((id) => id !== 'main' && id !== 'start'), ...ids.filter((id) => id === 'start')];
     this.paths = Object.fromEntries(this.routes.map((id) => [id, new TrackPath(def.paths[id]!)])) as Track['paths'];
+    this.otherRoads = Object.fromEntries(Object.entries(def.roads ?? {}).map(([id, road]) => [id, new TrackPath(road)]));
     const { main, start } = this.paths;
     this.crossing = def.elevation.bridge ? findCrossing(def.elevation.bridge, main) : null;
-    this.roadProfile = def.elevation.profiles ? new RoadProfile(this.paths, def.elevation.profiles, (path, s) => this.onBridge(path, s)) : null;
+    this.roadProfile = def.elevation.profiles ? new RoadProfile({ ...this.paths, ...this.otherRoads }, def.elevation.profiles, (path, s) => this.onBridge(path, s)) : null;
     const L = main.length;
     this.branches = this.routes
       .filter((id) => id !== 'main' && id !== 'start')
@@ -222,13 +225,13 @@ export class Track {
     return slots;
   }
 
-  /** Plan-view bounds of every route, [minX, minZ, maxX, maxZ]. */
+  /** Plan-view bounds of every road, [minX, minZ, maxX, maxZ]. */
   bounds(): [number, number, number, number] {
     let minX = Infinity;
     let minZ = Infinity;
     let maxX = -Infinity;
     let maxZ = -Infinity;
-    for (const p of Object.values(this.paths)) {
+    for (const p of [...Object.values(this.paths), ...Object.values(this.otherRoads)]) {
       for (let i = 0; i < p.count; i++) {
         minX = Math.min(minX, p.xs[i]);
         maxX = Math.max(maxX, p.xs[i]);
@@ -241,14 +244,13 @@ export class Track {
 
   /**
    * Distance from (x, z) to the nearest road edge (negative inside a road),
-   * over every route. Brute force over samples; fine for building scenery.
+   * over every road. Brute force over samples; fine for building scenery.
    */
   roadDistance(x: number, z: number): number {
     let best = Infinity;
-    for (const p of Object.values(this.paths)) {
-      const hw = p.width / 2;
+    for (const p of [...Object.values(this.paths), ...Object.values(this.otherRoads)]) {
       for (let i = 0; i < p.count; i += 2) {
-        const d = D.hypot(p.xs[i] - x, p.zs[i] - z) - hw;
+        const d = D.hypot(p.xs[i] - x, p.zs[i] - z) - p.halves[i];
         if (d < best) best = d;
       }
     }
@@ -261,13 +263,22 @@ export function checkTrack(def: TrackDef): void {
   const bad = (why: string) => {
     throw new Error(`track "${def.id}": ${why}`);
   };
+  const checkWidths = (id: string, { width, widths = [] }: TrackPathDef) => {
+    if (!(width > 0)) bad(`route "${id}" needs a width`);
+    if (widths.some(([s, w], i) => !(w > 0) || !(s >= 0) || (i > 0 && s <= widths[i - 1][0]))) bad(`route "${id}": its widths must be above 0, in order along it`);
+  };
   if (!def.paths?.main) return bad('it needs a route called "main"');
   if (!def.paths.main.closed) bad('"main" must be closed');
   for (const [id, p] of Object.entries(def.paths)) {
     if (!p) continue;
     if (p.points.length < 4) bad(`route "${id}" needs at least 4 points`);
-    if (!(p.width > 0)) bad(`route "${id}" needs a width`);
+    checkWidths(id, p);
     if (id !== 'main' && p.closed) bad(`route "${id}" must be open: only "main" is a loop`);
+  }
+  for (const [id, p] of Object.entries(def.roads ?? {})) {
+    if (def.paths[id]) bad(`road "${id}" has the name of a route`);
+    if (p.points.length < 4) bad(`road "${id}" needs at least 4 points`);
+    checkWidths(id, p);
   }
   if (!def.elevation?.plane) bad('it needs elevation.plane (all zeros for a flat track)');
   if (!def.grid || !def.paths[def.grid.path]) bad('grid.path must be one of its routes');
