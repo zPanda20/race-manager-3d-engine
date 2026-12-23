@@ -54,3 +54,28 @@ test('a track that can\'t work says why', () => {
   assert.throws(broken({ paths: { ...pitTrack.paths, pit: { ...pitTrack.paths.pit!, closed: true } } }), /"pit" must be open/);
   assert.throws(broken({ grid: { ...pitTrack.grid, path: 'start' } }), /grid\.path/);
 });
+
+test('a road can change width along the way, also over the start line', () => {
+  const lap = track.lapLength;
+  const { main } = new Track({ ...pitTrack, paths: { ...pitTrack.paths, main: { ...pitTrack.paths.main, widths: [[100, 12], [200, 18], [lap - 100, 18]] } } }).paths;
+  const width = (s: number) => main.halfAt(s) * 2;
+  assert.ok(Math.abs(width(150) - 15) < 0.1);
+  assert.equal(width(400), 18);
+  assert.ok(Math.abs(width(0) - 15) < 0.1 && Math.abs(width(lap - 50) - 16.5) < 0.1);
+  assert.equal(track.paths.main.halfAt(150), pitTrack.paths.main.width / 2);
+  for (const widths of [[[100, 0]], [[200, 12], [100, 12]]] as [number, number][][]) {
+    assert.throws(() => checkTrack({ ...pitTrack, paths: { ...pitTrack.paths, main: { ...pitTrack.paths.main, widths } } }), /widths/);
+  }
+});
+
+test('a road that is not raced on shapes the ground, and is no route', () => {
+  const [x, z] = track.paths.main.pointAt(0, -60);
+  const road = { closed: false, width: 14, points: [0, 10, 20, 30, 40].map((d): [number, number] => [x + d, z]) };
+  const elevation = { ...pitTrack.elevation, profiles: { ...pitTrack.elevation.profiles, oval: [5, 5] } };
+  const both = new Track({ ...pitTrack, elevation, roads: { oval: road } });
+  assert.deepEqual(both.routes, track.routes);
+  assert.equal(both.branches.length, track.branches.length);
+  assert.ok(Math.abs(both.heightAt(x + 20, z) - 5) < 0.3);
+  assert.ok(both.roadDistance(x + 20, z) < -6);
+  assert.throws(() => checkTrack({ ...pitTrack, roads: { pit: road } }), /name of a route/);
+});

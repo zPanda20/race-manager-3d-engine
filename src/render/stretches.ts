@@ -22,7 +22,7 @@ export class Stretches {
       const halfStep = path.length / path.count / 2 + 0.1;
       for (let i = 0; i < path.count; i++) {
         if (path.ss[i] < from || path.ss[i] > to) continue;
-        this.samples.push({ x: path.xs[i], z: path.zs[i], tx: path.txs[i], tz: path.tzs[i], halfWidth: path.width / 2, halfStep });
+        this.samples.push({ x: path.xs[i], z: path.zs[i], tx: path.txs[i], tz: path.tzs[i], halfWidth: path.halves[i], halfStep });
       }
     }
   }

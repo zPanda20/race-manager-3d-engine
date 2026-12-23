@@ -81,6 +81,11 @@ export interface RunoffRules {
   surface: string;
   /** Room between the road's edge and the barrier. See barriersOf(). A function of the plug-in's module, not a new one per race. */
   width: RunoffWidth;
+  /**
+   * How much of that, from the road's edge outwards, is paved like the road (m): the apron of an oval. A car on it
+   * isn't off the road. Default: none.
+   */
+  paved?: RunoffWidth;
   /** A car's centre can be this far past the road's edge before it counts as off (m). */
   kerb: number;
   /** The fastest a driver goes out there (m/s). A car arriving faster has to slow down first, with the grip there is. */

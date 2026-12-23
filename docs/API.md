@@ -20,7 +20,7 @@ This is the contract games code against. If something isn't described here, it m
 
 ```json
 "dependencies": {
-  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.3.0"
+  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.4.0"
 }
 ```
 
@@ -223,6 +223,8 @@ const track: TrackDef = {
 - **Routes.** `main` is the lap. `start` is an optional spur the grid stands on. **Any other route is a branch**: it leaves the lap and joins it again. A joker is a branch, and so is a pit lane.
 - A pit lane may run past the start line. The lap is counted as the car passes the line, and `track.branch('pit').lineAt` is where that is along the pit lane.
 - A branch should leave and join at a shallow angle, over the lap's road. `test/fixtures/pitTrack.ts` is a complete example.
+- `widths: [[600, 12], [640, 15.2]]` on a route changes its width along the way: [distance, width] pairs, evenly from one to the next. Lines, passing, edges and barriers all follow it. `path.halfAt(s)` is half the width there.
+- `roads` holds roads that are there but not raced on, such as the rest of an oval. They are drawn, and the ground follows their heights in `elevation.profiles`. `track.otherRoads` has them.
 - Useful methods: `track.lapLength`, `paths[id].pointAt(s, lateral)`, `paths[id].project(x, z)`, `heightAt(x, z)`, `surfaceAt(path, s)`, `gridSlots()`, `bounds()`, `roadDistance(x, z)`.
 - `cameras` places TV cameras by hand. Any kind you leave out is generated.
 
@@ -331,6 +333,7 @@ const recovery: RecoveryRules = {
 - `car.off` is how far off it is (m), 0 on the road. `race.runWide(car, dir, metres)` sends a car off, for example after a failed pass.
 - A car that is off has the surface's grip, so in a bend it can slide on into the barrier. It comes back beside where it is. Barriers stop short of other parts of the lap, so nobody can cut across to them.
 - Only the lap has run-off. Branches keep their walls, and barriers stop short of a pit lane.
+- `paved: (track, s, side) => metres` is how much of that ground is paved, from the road's edge outwards, such as the apron of an oval. Cars on it aren't off the road. The barrier's distance still counts from the road's edge.
 - `barriersOf(track, runoff.width)` says where the barriers stand, so that you can draw them where the cars hit them.
 - Events: `off`, `rejoin` (value: seconds off) and `barrier` (value: speed into it).
 - `onBarrier(race, car, { speed, along, across })` says how hard and where on the car, in metres ahead of its centre and to its right.

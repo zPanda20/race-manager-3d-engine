@@ -34,7 +34,6 @@ const CELL = 24;
 export function buildBarriers(track: Track, width: RunoffWidth): Barriers {
   const { main } = track.paths;
   const { count, xs, zs, txs, tzs, ss, ks } = main;
-  const half = main.width / 2;
 
   // Points of every road by map square: `clear` is how near a barrier may come.
   const squares = new Map<string, { x: number; z: number; clear: number }[]>();
@@ -42,8 +41,8 @@ export function buildBarriers(track: Track, width: RunoffWidth): Barriers {
   for (const id of track.routes) {
     if (id === 'start') continue;
     const path = track.paths[id];
-    const clear = id === 'main' ? 0 : path.width / 2 + CLEAR;
     for (let i = 0; i < path.count; i++) {
+      const clear = id === 'main' ? 0 : path.halves[i] + CLEAR;
       const key = `${square(path.xs[i])},${square(path.zs[i])}`;
       const at = { x: path.xs[i], z: path.zs[i], clear };
       const others = squares.get(key);
@@ -70,6 +69,7 @@ export function buildBarriers(track: Track, width: RunoffWidth): Barriers {
   const build = (side: Side): Float64Array => {
     const out = new Float64Array(count);
     for (let i = 0; i < count; i++) {
+      const half = main.halves[i];
       out[i] = half;
       if (track.levelOf('main', ss[i]) !== 0) continue;
       let most = half + Math.max(0, width(track, ss[i], side));
