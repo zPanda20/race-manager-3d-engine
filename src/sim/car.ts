@@ -69,6 +69,8 @@ export interface Car<X = any> {
   mistakeTimer: number;
   mistakeDir: number;
   mistakeLoss: number;
+  /** How far past the road's edge this mistake takes it (m). 0: it stays on the road. Only with `runoff` rules. */
+  mistakeWide: number;
   stuckTimer: number;
   // Damage and failures.
   damage: number;
@@ -123,6 +125,19 @@ export interface Car<X = any> {
   scrapeT: number;
   /** Against a barrier last step (an impact costs speed once; staying on it only scrubs). */
   onWall: boolean;
+  // Off the road (only with `runoff` rules).
+  /** How far off the lap's road it is, past the kerb (m). 0 on the road. */
+  off: number;
+  /** When it went off (race time), and whether that has been reported. */
+  offSince: number;
+  offTold: boolean;
+  /** Spun, with `recovery` rules: how long it stands still before it turns round (s). */
+  holdT: number;
+  /** The direction along the road that this step's velocity was built on. */
+  wayX: number;
+  wayZ: number;
+  /** Off after a spin and looking for a gap in the traffic: for how long (s). -1: not waiting. -2: driving back to the road. */
+  waitT: number;
   // Vertical model.
   y: number;
   vy: number;

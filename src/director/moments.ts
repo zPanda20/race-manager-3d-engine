@@ -82,6 +82,10 @@ const fromEvent: EventReader = (e, add, tl) => {
       return add('jump-start', e.t, a);
     case 'stall':
       return add('stall', e.t, a);
+    case 'off':
+      return add('off', e.t, a);
+    case 'barrier':
+      return add('barrier', e.t, a, { factor: Math.min(1.3, 0.2 + v * 0.1) });
     case 'mistake':
       return add('mistake', e.t, a);
     case 'lap':

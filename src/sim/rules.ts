@@ -11,8 +11,9 @@
  */
 import type { Car } from './car.ts';
 import type { Command } from './commands.ts';
-import type { ContactInfo, Race } from './race.ts';
+import type { BarrierInfo, ContactInfo, Race } from './race.ts';
 import type { Entry, RaceKnobs, RaceSetup, SlipFactors, SurfaceDef, SurfaceGrip, VehicleDef } from './types.ts';
+import type { RunoffWidth } from '../track/runoff.ts';
 import type { Track } from '../track/track.ts';
 import type { Rng } from '../math/rng.ts';
 
@@ -74,6 +75,35 @@ export interface DriveTarget {
   follow: boolean;
 }
 
+/** The ground beside the lap: cars can leave the road and come back. */
+export interface RunoffRules {
+  /** What it is made of: a name in `surfaces`. */
+  surface: string;
+  /** Room between the road's edge and the barrier. See barriersOf(). A function of the plug-in's module, not a new one per race. */
+  width: RunoffWidth;
+  /** A car's centre can be this far past the road's edge before it counts as off (m). */
+  kerb: number;
+  /** The fastest a driver goes out there (m/s). A car arriving faster has to slow down first, with the grip there is. */
+  speed: number;
+  /** Share of mistakes that end off the road, and how far past its edge they go (m, from and to). */
+  mistakes: { share: number; from: number; to: number };
+}
+
+/** How a car gets going again after a spin. */
+export interface RecoveryRules {
+  /** It stands still for this long first (s, from and to). */
+  pause: [number, number];
+  /** Then it turns round, this quickly (rad/s) and at this speed (m/s). */
+  turnRate: number;
+  turnSpeed: number;
+  /** Off the road, it waits until nobody is due within this time (s), driving this slowly (m/s), for this long at most (s). */
+  gap: number;
+  waitSpeed: number;
+  maxWait: number;
+  /** Then it drives back to the road, no faster than this (m/s). */
+  returnSpeed: number;
+}
+
 /**
  * The plug-in interface. Only the first group is required. `X` is the type of
  * `car.ext` and `S` of `race.state`.
@@ -81,7 +111,7 @@ export interface DriveTarget {
  * In a tick the hooks run in this order: `command` (for each command stamped
  * with this tick), `beforeTick`, `failures` (once a second), then per car
  * `canTakeBranch`/`takeBranch`, `drive` and `mayPass`; then per car, once it has
- * moved, `onBranchIn`/`onBranchOut`, `onLap`/`onFinish` and `afterMove`; then
+ * moved, `onBranchIn`/`onBranchOut`, `onLap`/`onFinish`, `onBarrier` and `afterMove`; then
  * `onContact` for each new contact, and `afterTick`.
  */
 export interface RulesPlugin<X = any, S = any> {
@@ -98,6 +128,10 @@ export interface RulesPlugin<X = any, S = any> {
    * with jumps (ridges), whose take-off the rules handle themselves.
    */
   slopes?: boolean;
+  /** Let cars leave the lap's road. Without it, the road's edges are walls. Branches always keep theirs. */
+  runoff?: RunoffRules;
+  /** Spins that end at a standstill and take time to recover from. Without it, cars turn round and go quickly. */
+  recovery?: RecoveryRules;
   knobs: RaceKnobs;
   setupCar(ctx: SetupContext): CarSetup<X>;
 
@@ -150,6 +184,8 @@ export interface RulesPlugin<X = any, S = any> {
   // --- Incidents ---
   /** Instead of the engine's defaultContact(). */
   onContact?(race: Race<X, S>, contact: ContactInfo<X>): void;
+  /** With `runoff`: it hit a barrier. Instead of the engine's defaultBarrier(). The barrier has already stopped it going further. */
+  onBarrier?(race: Race<X, S>, car: Car<X>, hit: BarrierInfo): void;
   /** Instead of the engine's defaultFailures(). Once a second. */
   failures?(race: Race<X, S>): void;
 

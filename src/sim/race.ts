@@ -19,10 +19,11 @@ import * as D from '../math/dmath.ts';
 import { createRng, type Rng } from '../math/rng.ts';
 import { roadLift, type Branch, type Track } from '../track/track.ts';
 import type { TrackPath } from '../track/trackPath.ts';
+import { barriersOf, type Barriers } from '../track/runoff.ts';
 import type { PathId } from '../track/trackTypes.ts';
 import type { Car } from './car.ts';
 import { CommandQueue, type Command, type LoggedCommand, type RejectedCommand } from './commands.ts';
-import { defaultContact, defaultFailures } from './incidents.ts';
+import { defaultBarrier, defaultContact, defaultFailures } from './incidents.ts';
 import { PhysicsWorld } from './physics.ts';
 import { buildLines, withGrip, REJOIN_LENGTH, type RacingLine, type TrackLines } from './racingLine.ts';
 import { G, sidePull, tyreLoad } from './slopes.ts';
@@ -56,6 +57,18 @@ const SNAP_OUT = 0.9;
 const SNAP_BACK = 0.6;
 /** The biggest angle (rad) a car slides at without spinning. */
 const MAX_DRIFT = 0.95;
+/** How fast a car may close on the edge of the road: this much per metre left to it (1/s). */
+const EDGE_CARE = 2;
+/** Off the road, a car moves across with this share of the usual quickness. */
+const LOOSE_STEERING = 0.6;
+/** Car.waitT: not coming back from a spin, and on the way from where it waited to the road. */
+const NOT_WAITING = -1;
+const RETURNING = -2;
+/** A car still sliding after this long (s) is being pushed. */
+const LONG_SPIN = 8;
+/** Share of its speed into a barrier that a car comes back with, and that it loses along it. */
+const BARRIER_BOUNCE = 0.2;
+const BARRIER_SCRUB = 0.4;
 
 /** A track made ready for racing under some rules. Any number of races can share one, at the same time or in turn. */
 export interface RaceContext extends TrackLines {
@@ -171,6 +184,15 @@ export interface ContactInfo<X = any> {
   across: number;
 }
 
+/** A car has hit the barrier beside the lap. */
+export interface BarrierInfo {
+  /** How fast it was going into it (m/s), square on. */
+  speed: number;
+  /** Where on the car: metres in front of its centre, and to its right. */
+  along: number;
+  across: number;
+}
+
 /**
  * A race in progress. Make one with createRace() and move it on with step().
  * Rules get it in every hook; the public methods are for them.
@@ -206,6 +228,8 @@ export class Race<X = any, S = any> {
   private readonly show: 'all' | 'latest' | 'none';
   private readonly kept: Float32Array[] = [];
   private readonly ways: Way[];
+  /** Where the lap's barriers stand, for rules with run-off. */
+  private readonly barriers: Barriers | null;
   private readonly firstReach: number[];
   private bestLap = Infinity;
   private doneAt = -1;
@@ -243,6 +267,7 @@ export class Race<X = any, S = any> {
           mouths: { out: mouthOf(main, branch, 'out'), in: mouthOf(main, branch, 'in') },
         };
       });
+    this.barriers = rules.runoff ? barriersOf(track, rules.runoff.width) : null;
     const { entries } = this.setup;
     const slots = track.gridSlots();
     if (entries.length < 1 || entries.length > slots.length) throw new Error(`${track.def.id} takes 1 to ${slots.length} cars, not ${entries.length}`);
@@ -303,6 +328,7 @@ export class Race<X = any, S = any> {
         mistakeTimer: 0,
         mistakeDir: 0,
         mistakeLoss: 0,
+        mistakeWide: 0,
         stuckTimer: 0,
         damage: 0,
         puncture: false,
@@ -341,6 +367,13 @@ export class Race<X = any, S = any> {
         steer: 0,
         scrapeT: 0,
         onWall: false,
+        off: 0,
+        offSince: 0,
+        wayX: slot.tx,
+        wayZ: slot.tz,
+        offTold: false,
+        holdT: 0,
+        waitT: NOT_WAITING,
         y: 0,
         vy: 0,
         air: false,
@@ -533,11 +566,11 @@ export class Race<X = any, S = any> {
 
   /** The surface under it, or at sample `i` of its line. */
   surface(c: Car, i = c.i): string {
-    return this.line(c).surface[i];
+    return c.off > 0 ? this.rules.runoff!.surface : this.line(c).surface[i];
   }
 
   private surfaceDef(c: Car, i = c.i): SurfaceDef {
-    return this.rules.surfaces[this.line(c).surface[i]];
+    return this.rules.surfaces[this.surface(c, i)];
   }
 
   /** Driving through a ford. */
@@ -557,8 +590,8 @@ export class Race<X = any, S = any> {
   baseSpeed(c: Car): number {
     const line = this.line(c);
     const i = c.i;
-    const surface = line.surface[i];
-    let v = line.vCap[i] * c.pace[surface] * c.lapFactor * this.healthFactor(c);
+    const surface = this.surface(c);
+    let v = line.vCap[i] * (c.pace[surface] ?? 1) * c.lapFactor * this.healthFactor(c);
     // Off the ideal line in a corner costs speed; less so on the outside on dirt.
     const off = c.d - line.d[i];
     const cornerness = Math.min(1, Math.abs(line.k[i]) * 30);
@@ -568,6 +601,10 @@ export class Race<X = any, S = any> {
       v *= 1 - coef * cornerness * Math.min(2.5, Math.abs(off) / 3);
     }
     if (c.finished) v *= 0.5;
+    if (c.off > 0) {
+      const { surfaces, runoff } = this.rules;
+      v = Math.min(v * Math.sqrt((surfaces[surface].grip * (c.grip[surface] ?? 1)) / surfaces[line.surface[i]].grip), runoff!.speed);
+    }
     return v;
   }
 
@@ -705,8 +742,12 @@ export class Race<X = any, S = any> {
     // Mistake: runs wide.
     if (c.mistakeTimer > 0) {
       c.mistakeTimer -= dt;
-      dTarget = clamp(dTarget + c.mistakeDir * 3.5, -hw, hw);
+      if (c.mistakeWide > 0 && this.barriers && c.path === 'main') {
+        dTarget = c.mistakeDir * (path.width / 2 + c.mistakeWide);
+        follow = false;
+      } else dTarget = clamp(dTarget + c.mistakeDir * 3.5, -hw, hw);
       vT *= 1 - c.mistakeLoss;
+      if (c.mistakeTimer <= 0) c.mistakeWide = 0;
     }
 
     // Following and slipstream.
@@ -725,6 +766,22 @@ export class Race<X = any, S = any> {
       }
     } else c.stuckTimer = Math.max(0, c.stuckTimer - dt);
 
+    // Back from a spin beside the road: along the edge, slowly, until there is a gap.
+    if (c.waitT !== NOT_WAITING) {
+      const { gap, waitSpeed, maxWait, returnSpeed } = this.rules.recovery!;
+      if (c.off <= 0) c.waitT = NOT_WAITING;
+      else if (c.waitT === RETURNING || c.waitT > maxWait || !this.trafficDue(c, gap)) {
+        // Then back by the shortest way, so that it rejoins about where it stopped.
+        c.waitT = RETURNING;
+        vT = Math.min(vT, returnSpeed);
+      } else {
+        c.waitT += dt;
+        vT = Math.min(vT, waitSpeed);
+        dTarget = Math.sign(c.d) * Math.max(Math.abs(c.d), path.width / 2 + this.rules.runoff!.kerb + 1.5);
+        follow = false;
+      }
+    }
+
     c.boxed = leftLimit > -Infinity || rightLimit < Infinity;
     if (leftLimit <= rightLimit) {
       const free = dTarget;
@@ -735,6 +792,16 @@ export class Race<X = any, S = any> {
     c.dT = dTarget;
     c.ffT = (line.slope[c.i] * c.v) / Math.max(0.3, 1 - path.ks[c.i] * c.d);
     c.follow = follow;
+  }
+
+  /** Will a car come past this place on the lap within `seconds`? */
+  private trafficDue(c: Car, seconds: number): boolean {
+    for (const o of this.cars) {
+      if (o === c || !this.racing(o) || o.path !== 'main' || o.off > 0 || o.v < 5) continue;
+      const behind = (((c.s - o.s) % this.lapLength) + this.lapLength) % this.lapLength;
+      if (behind < o.v * seconds + this.rules.vehicle.length || this.lapLength - behind < this.rules.vehicle.length * 2) return true;
+    }
+    return false;
   }
 
   private chooseSide(c: Car, across: number, hw: number): number {
@@ -815,7 +882,7 @@ export class Race<X = any, S = any> {
     const surface = this.surface(c);
     const def = this.rules.surfaces[surface];
     const { vehicle } = this.rules;
-    const grip = c.grip[surface];
+    const grip = c.grip[surface] ?? 1;
     const { vT, dT } = c;
     const { slopes } = this.line(c);
     /** Gravity along the road (m/s²): it holds the car back uphill and pulls it on downhill. */
@@ -829,7 +896,7 @@ export class Race<X = any, S = any> {
     } else if (c.air) {
       // Keep the speed.
     } else if (c.v < vT) {
-      const top = vehicle.maxSpeed * c.pace[surface] * this.healthFactor(c);
+      const top = vehicle.maxSpeed * (c.pace[surface] ?? 1) * this.healthFactor(c);
       // Past its top speed, on a descent or just after one, drag slows the car down.
       const drag = slopes ? D.sqr(c.v / top) : Math.min(1, D.sqr(c.v / top));
       let a = vehicle.accel * (1 - drag) * def.accel * (1 - 0.7 * (1 - grip));
@@ -845,11 +912,27 @@ export class Race<X = any, S = any> {
       c.ffW = c.follow ? Math.min(1, c.ffW + 2.5 * dt) : Math.max(0, c.ffW - 5 * dt);
       const ffStep = clamp(c.ffT * c.ffW - c.ff, -45 * dt, 45 * dt);
       c.ff += ffStep;
-      const maxLat = Math.min(3.4, 0.13 * c.v + 0.2);
-      const want = c.ff + clamp((dT - c.d) * 1.6, -maxLat, maxLat);
+      // Off the road there is less grip to steer with.
+      const hold = c.off > 0 ? LOOSE_STEERING : 1;
+      // A slow car can point itself at the road.
+      const maxLat = c.off > 0 && c.v < 15 ? Math.min(3.4, 0.28 * c.v + 0.2) : Math.min(3.4, 0.13 * c.v + 0.2) * hold;
+      let want = c.ff + clamp((dT - c.d) * 1.6, -maxLat, maxLat);
+      if (this.barriers && c.path === 'main') {
+        // The line's own swing can carry a car that is well beside it off the road,
+        // say one that held its side out of the pits. Its driver sees the edge coming.
+        const edge = path.width / 2 - vehicle.width / 2;
+        const side = Math.sign(want);
+        if (Math.abs(dT) <= edge && side * c.d > 0) want = side * Math.min(Math.abs(want), Math.max(0, EDGE_CARE * (edge - Math.abs(c.d))));
+      }
       // Tyres hold a shove back harder than a driver moves over.
-      const maxStep = (c.dDot * (want - c.dDot) < 0 ? 10 : 7) * dt + Math.abs(ffStep);
+      const maxStep = (c.dDot * (want - c.dDot) < 0 ? 10 : 7) * hold * dt + Math.abs(ffStep);
       c.dDot += clamp(want - c.dDot, -maxStep, maxStep);
+      if (c.off > 0) {
+        // Too fast for the bend with this grip: it slides on towards the outside.
+        const bend = path.ks[c.i];
+        const spare = def.grip * grip * G - c.v * c.v * Math.abs(bend);
+        if (spare < 0) c.dDot += Math.sign(bend) * spare * Math.min(1, c.off / 2) * dt;
+      }
       c.drift += (clamp(this.driftTarget(c) + this.snap(c, dt), -MAX_DRIFT, MAX_DRIFT) - c.drift) * Math.min(1, dt / 0.22);
     }
 
@@ -860,6 +943,8 @@ export class Race<X = any, S = any> {
     const k = this.pathOf(c).sample(c.s, this.scratch).k;
     const f = Math.max(0.15, 1 - k * c.d);
     const q = this.routeSample(path, c.s + (0.5 * c.v * dt) / f);
+    c.wayX = q.tx;
+    c.wayZ = q.tz;
     const vx = q.tx * c.v - q.tz * c.dDot;
     const vz = q.tz * c.v + q.tx * c.dDot;
     const heading = c.v > 0.5 ? D.atan2(vx, vz) : D.atan2(c.tx, c.tz);
@@ -881,7 +966,7 @@ export class Race<X = any, S = any> {
     const ak = Math.abs(k);
     const surface = this.surface(c, i);
     const def = this.rules.surfaces[surface];
-    const grip = c.grip[surface];
+    const grip = c.grip[surface] ?? 1;
     const load = clamp(sidePull(c.v * c.v, k, line.slopes, i) / (def.grip * grip * G * 0.8 * tyreLoad(this.rules.vehicle, c.v * c.v, line.slopes, i)), 0, 1);
     const tight = clamp((ak - 1 / 30) / (1 / 14 - 1 / 30), 0, 1);
     const fast = def.slide * slip(this.slip.drift[surface], grip);
@@ -902,12 +987,23 @@ export class Race<X = any, S = any> {
 
   private controlSpin(c: Car, dt: number) {
     const sp = D.hypot(c.vx, c.vz);
-    const decel = this.surfaceDef(c).spinDrag * c.grip[this.surface(c)] * dt;
+    const decel = this.surfaceDef(c).spinDrag * (c.grip[this.surface(c)] ?? 1) * dt;
     const f = sp > 0.01 ? Math.max(0, sp - decel) / sp : 0;
     c.spinRate *= D.exp(-dt * 1.5);
     this.command(c, c.vx * f, c.vz * f, c.spinRate);
     c.steer = clamp(-Math.sign(c.spinRate) * 0.5, -0.55, 0.55);
     c.slide = 0;
+    if (this.rules.recovery) {
+      // It comes to a stop, however long that takes.
+      c.cw *= Math.min(1, sp / 6);
+      // Somebody is pushing it along: let them through.
+      if (c.stateT > LONG_SPIN && c.phaseT <= 0) c.phaseT = 3;
+      if (sp < 1) {
+        c.state = 'recover';
+        c.stateT = 0;
+      }
+      return;
+    }
     if ((c.stateT > 1.0 && sp < 5 && Math.abs(c.spinRate) < 1.3) || c.stateT > 3.5) {
       c.state = 'recover';
       c.stateT = 0;
@@ -915,11 +1011,18 @@ export class Race<X = any, S = any> {
   }
 
   private controlRecover(c: Car, dt: number) {
+    const slow = this.rules.recovery;
+    if (slow && c.stateT < c.holdT) {
+      // Finding first gear.
+      const f = Math.max(0, 1 - 4 * dt);
+      return this.command(c, c.vx * f, c.vz * f, c.yawRate * f);
+    }
     const heading = D.atan2(c.tx, c.tz);
     const err = angDiff(heading, c.yaw);
-    const yawRate = clamp(err / 0.3, -2.6, 2.6);
-    const big = Math.abs(err) > 1.2;
-    const vT = big ? 3 : Math.min(this.baseSpeed(c), 8 + 8 * c.stateT);
+    const turnRate = slow?.turnRate ?? 2.6;
+    const yawRate = clamp(err / 0.3, -turnRate, turnRate);
+    const big = Math.abs(err) > (slow ? 0.5 : 1.2);
+    const vT = big ? (slow?.turnSpeed ?? 3) : Math.min(this.baseSpeed(c), slow ? slow.waitSpeed : 8 + 8 * c.stateT);
     const sp = D.hypot(c.vx, c.vz);
     const next = sp < vT ? Math.min(vT, sp + 5 * dt) : Math.max(vT, sp - 8 * dt);
     // Drive where the car points.
@@ -931,6 +1034,7 @@ export class Race<X = any, S = any> {
     if (Math.abs(err) < 0.12 && c.stateT > 0.6) {
       c.state = 'drive';
       c.stateT = 0;
+      if (slow && c.off > 0) c.waitT = 0;
       c.v = Math.max(0, fx * next * c.tx + fz * next * c.tz);
       c.dDot = fx * next * -c.tz + fz * next * c.tx;
       c.passSide = 0;
@@ -942,7 +1046,9 @@ export class Race<X = any, S = any> {
     const next = Math.max(0, sp - 4 * dt);
     const hw = this.pathOf(c).width / 2 - 1.2;
     const side = c.d >= 0 ? 1 : -1;
-    const lat = clamp((side * hw - c.d) * 0.8, -2, 2) * Math.min(1, sp / 4);
+    // Off the road altogether, where there is room.
+    const edge = this.barriers && c.path === 'main' ? Math.max(hw, this.barrierAt(c, side) - 1.6) : hw;
+    const lat = clamp((side * edge - c.d) * 0.8, -2, 2) * Math.min(1, sp / 4);
     const vx = next * c.tx - lat * c.tz;
     const vz = next * c.tz + lat * c.tx;
     const heading = next > 0.5 ? D.atan2(vx, vz) : c.yaw;
@@ -963,14 +1069,41 @@ export class Race<X = any, S = any> {
     c.passSide = 0;
     c.passTarget = -1;
     c.mistakeTimer = 0;
+    c.mistakeWide = 0;
     c.defendTimer = 0;
+    c.waitT = NOT_WAITING;
+    if (this.rules.recovery) {
+      const [from, to] = this.rules.recovery.pause;
+      c.holdT = from + this.rng() * (to - from);
+    }
+  }
+
+  /**
+   * The driver misses the corner and goes `metres` past the road's edge on that
+   * side (+1 right, -1 left) before coming back. Needs `runoff` rules; without
+   * them the car runs along the edge. Add the event yourself.
+   */
+  runWide(c: Car, dir: number, metres: number, speedLoss = this.rules.knobs.mistakeSpeedLoss) {
+    c.mistakeLoss = speedLoss;
+    c.mistakeDir = Math.sign(dir) || 1;
+    c.mistakeWide = Math.max(0, metres);
+    // Long enough to get there from where it is on the road.
+    const across = c.mistakeDir * (this.pathOf(c).width / 2 + c.mistakeWide) - c.d;
+    c.mistakeTimer = Math.max(1.8, Math.abs(across) / 3 + 0.6);
+    c.passSide = 0;
+  }
+
+  /** From the lap's centreline to the barrier beside the car (m). */
+  private barrierAt(c: Car, side: number): number {
+    return (side > 0 ? this.barriers!.right : this.barriers!.left)[c.i];
   }
 
   // --- Reading the bodies back -------------------------------------------------------
 
   private readBack(c: Car, dt: number) {
     const track = this.track;
-    let path = this.pathOf(c);
+    const before = this.pathOf(c);
+    let path = before;
     let proj = path.project(c.x, c.z, c.s, 3);
 
     // Route changes.
@@ -1049,8 +1182,13 @@ export class Race<X = any, S = any> {
     c.i = path.indexAt(c.s);
     if (dt > 0 && c.state === 'drive' && !(this.t < this.startTime + c.reaction)) {
       // The body's velocity is the truth: a shove stays a shove.
-      c.v = Math.max(0, c.vx * c.tx + c.vz * c.tz);
-      c.dDot = c.vx * -c.tz + c.vz * c.tx;
+      // With run-off it is split up along the direction it was put together in.
+      // Along the road where the car now is, every step in a bend would add a
+      // little speed towards the outside (v² k dt / 2). In fast bends that is
+      // more than a driver steers against, and only the walls held cars in.
+      const [tx, tz] = this.barriers && path === before ? [c.wayX, c.wayZ] : [c.tx, c.tz];
+      c.v = Math.max(0, c.vx * tx + c.vz * tz);
+      c.dDot = c.vx * -tz + c.vz * tx;
       // Jams: where a branch and the lap run side by side at a shallow angle,
       // cars can wedge against each other (each held inside its own road), or
       // each see the other as the car ahead and wait for it. Nothing in a race
@@ -1068,7 +1206,8 @@ export class Race<X = any, S = any> {
     // Road edges: barriers stop the car going wider, with a scrape.
     const hwHard = path.width / 2 - 0.75;
     const mouth = Math.abs(c.d) > hwHard ? this.branchRoadAt(c) : null;
-    if (Math.abs(c.d) > hwHard && c.state !== 'retired' && !(mouth && mouth.over <= 0)) {
+    if (this.barriers && c.path === 'main' && !mouth) this.runoff(c, p, hwHard, dt);
+    else if (Math.abs(c.d) > hwHard && c.state !== 'retired' && !(mouth && mouth.over <= 0)) {
       // The nearest edge: this road's, or the branch's where the two overlap.
       const onBranch = mouth !== null && mouth.over < Math.abs(c.d) - hwHard;
       const e = onBranch ? mouth.path.sample(mouth.s) : p;
@@ -1093,9 +1232,78 @@ export class Race<X = any, S = any> {
       }
       c.onWall = true;
     } else c.onWall = false;
+    if (this.barriers) this.noteOff(c, path, mouth !== null);
 
     this.rules.afterMove?.(this, c, dt);
     this.updateProgress(c);
+  }
+
+  /** The barrier beside the lap, with ground to run off on before it. `p` is the centreline beside the car. */
+  private runoff(c: Car, p: { x: number; z: number; tx: number; tz: number }, onRoad: number, dt: number) {
+    const side = c.d >= 0 ? 1 : -1;
+    if (Math.abs(c.d) <= onRoad) {
+      c.onWall = false;
+      return;
+    }
+    // Towards the barrier, and how the car lies to it: its nearest corner touches first.
+    const nx = -p.tz * side;
+    const nz = p.tx * side;
+    const fx = D.sin(c.yaw);
+    const fz = D.cos(c.yaw);
+    const ahead = nx * fx + nz * fz;
+    const right = nx * -fz + nz * fx;
+    const { length, width } = this.rules.vehicle;
+    const reach = (Math.abs(ahead) * length + Math.abs(right) * width) / 2;
+    const most = Math.max(onRoad, this.barrierAt(c, side) - reach);
+    const over = Math.abs(c.d) - most;
+    if (over <= 0) {
+      c.onWall = false;
+      return;
+    }
+    const back = most / Math.abs(c.d);
+    c.x = p.x + (c.x - p.x) * back;
+    c.z = p.z + (c.z - p.z) * back;
+    c.d = side * most;
+    const speed = c.vx * nx + c.vz * nz;
+    if (speed > 0) {
+      const hit = !c.onWall && speed > 0.5;
+      // It bounces off a little, and scrubs along the barrier.
+      const bounce = hit ? 1 + BARRIER_BOUNCE : 1;
+      const slide = c.vx * p.tx + c.vz * p.tz;
+      const scrub = Math.sign(slide) * Math.min(Math.abs(slide), hit ? BARRIER_SCRUB * speed : 1.5 * dt);
+      c.vx -= nx * speed * bounce + p.tx * scrub;
+      c.vz -= nz * speed * bounce + p.tz * scrub;
+      if (c.state === 'drive') {
+        c.v = Math.max(0, c.vx * p.tx + c.vz * p.tz);
+        c.dDot = c.vx * -p.tz + c.vz * p.tx;
+      }
+      if (speed > 1.5) c.scrapeT = 0.35;
+      if (hit && speed > 1.5 && this.racing(c)) {
+        this.event('barrier', [c.idx], speed);
+        (this.rules.onBarrier ?? defaultBarrier)(this, c, {
+          speed,
+          along: (length / 2) * clamp(ahead * 4, -1, 1),
+          across: (width / 2) * clamp(right * 4, -1, 1),
+        });
+      }
+    }
+    c.onWall = true;
+  }
+
+  /** Keep track of whether it is off the lap's road, and report it. `beside`: next to a branch's split or merge, where the two roads are one. */
+  private noteOff(c: Car, path: TrackPath, beside: boolean) {
+    const was = c.off;
+    c.off = c.path === 'main' && !beside ? Math.max(0, Math.abs(c.d) - path.width / 2 - this.rules.runoff!.kerb) : 0;
+    if (c.off > 0) {
+      if (was <= 0 && !c.offTold) c.offSince = this.t;
+      if (c.off > 0.5 && !c.offTold && this.racing(c)) {
+        c.offTold = true;
+        this.event('off', [c.idx], c.lap);
+      }
+    } else if (c.offTold && c.state === 'drive' && Math.abs(c.d) < path.width / 2) {
+      c.offTold = false;
+      if (this.racing(c)) this.event('rejoin', [c.idx], this.t - c.offSince);
+    }
   }
 
   /** Put a car on a branch. forced: it was shoved there. */
@@ -1170,7 +1378,9 @@ export class Race<X = any, S = any> {
     const ux = sp > 0.5 ? c.vx / sp : D.sin(c.yaw);
     const uz = sp > 0.5 ? c.vz / sp : D.cos(c.yaw);
     const h0 = track.heightOn(c.path, c.s, c.x, c.z);
-    if (!c.air) c.y = h0 + roadLift(c.path);
+    // Beside the road the ground is a little lower than the road's surface.
+    const beside = this.barriers && c.path === 'main' ? clamp((Math.abs(c.d) - track.paths.main.width / 2) / 4, 0, 1) : 0;
+    if (!c.air) c.y = h0 + roadLift(c.path) * (1 - beside);
     if (dt === 0) return;
     const slope = (track.heightOn(c.path, c.s, c.x + ux * 1.5, c.z + uz * 1.5) - track.heightOn(c.path, c.s, c.x - ux * 1.5, c.z - uz * 1.5)) / 3;
 
@@ -1204,7 +1414,7 @@ export class Race<X = any, S = any> {
   }
 
   private maybeMistake(c: Car, dir: number, surface: string) {
-    if (c.finished || c.lap < 1) return;
+    if (c.finished || c.lap < 1 || c.off > 0) return;
     const def = this.rules.surfaces[surface];
     const grip = c.grip[surface];
     const label = def.label ?? surface;
@@ -1220,6 +1430,9 @@ export class Race<X = any, S = any> {
       c.mistakeLoss = this.rules.knobs.mistakeSpeedLoss * (0.5 + this.rng() * 0.5);
       c.mistakeTimer = 1.8;
       c.mistakeDir = -dir;
+      c.mistakeWide = 0;
+      const wide = this.rules.runoff?.mistakes;
+      if (wide && this.rng() < wide.share) this.runWide(c, -dir, wide.from + this.rng() * (wide.to - wide.from), c.mistakeLoss);
       c.passSide = 0;
       this.event('mistake', [c.idx], c.lap, def.loose ? `wide on the ${label}` : 'wide');
     } else if (this.slip.snaps > 0 && !c.boxed && this.rng() < this.slip.snaps * (1 - grip) * (0.6 + c.aggr / 125)) {

@@ -39,6 +39,8 @@ export const MOMENTS: Record<MomentKind, KindTuning> = {
   'jump-start': { score: 5, lead: 0.5, tail: 2, cams: { start: 1 } },
   stall: { score: 5, lead: 0.5, tail: 2, cams: { start: 1 } },
   battle: { score: 4, lead: 0, tail: 0, cams: { chase: 0.9, rear: 0.9, trackside: 0.9, heli: 0.8, roof: 0.88 } },
+  off: { score: 5, lead: 1.2, tail: 2.8, cams: { trackside: 1, heli: 0.85, chase: 0.6 } },
+  barrier: { score: 9, lead: 1.6, tail: 2.4, cams: { trackside: 1, heli: 0.8, chase: 0.6 } },
   mistake: { score: 2.5, lead: 0.8, tail: 1.8, cams: { trackside: 1, chase: 0.8 } },
   cruise: { score: 1, lead: 0, tail: 0, cams: { trackside: 1, heli: 0.75, chase: 0.75, roof: 0.75, rear: 0.5 } },
 };
