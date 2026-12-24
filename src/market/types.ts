@@ -83,6 +83,16 @@ export interface Manufacturer {
   customerSlots: number;
 }
 
+export type OilType = 'power' | 'efficiency' | 'endurance' | 'power-efficiency' | 'efficiency-endurance' | 'budget';
+
+/** An oil brand. Each game brings its own list. */
+export interface OilPartner {
+  id: string;
+  type: OilType;
+  /** What it pays for each of a team's cars in a season, before its type changes that. */
+  cash: number;
+}
+
 /**
  * Why a driver moved. `signed`: chose the team's offer. `filled`: took a seat nobody else had by the end.
  * `placed`: their manufacturer put them there. In `facts`, `recalledBy` is the manufacturer that lost
@@ -147,6 +157,7 @@ export interface Offer {
 /**
  * Where the off-season is. Each step does one of these:
  * - `manufacturers`: customer teams whose deal ended choose a manufacturer
+ * - `partners`: teams whose oil deal ended choose a partner, and everybody gets the series' tyres
  * - `place`: manufacturers find seats for their own drivers, and make offers to new ones
  * - `place-answers`: those drivers say yes or no
  * - `retain`: teams make offers to their own drivers whose contracts ended
@@ -155,7 +166,7 @@ export interface Offer {
  * - `answers`: free agents take the best offer that is good enough. Back to `bid`, up to `bidRounds` times
  * - `fill`: every seat that is still open gets the best driver left, and the new season starts
  */
-export type OffSeasonPhase = 'manufacturers' | 'place' | 'place-answers' | 'retain' | 'retain-answers' | 'bid' | 'answers' | 'fill';
+export type OffSeasonPhase = 'manufacturers' | 'partners' | 'place' | 'place-answers' | 'retain' | 'retain-answers' | 'bid' | 'answers' | 'fill';
 
 export interface OffSeason {
   phase: OffSeasonPhase;
@@ -167,6 +178,8 @@ export interface OffSeason {
   from: Record<string, string>;
   /** Factory drivers whose team changed manufacturer, and the manufacturer that called them back. */
   recalled: Record<string, string>;
+  /** Teams that changed manufacturer, and the one they raced with. */
+  swapped: Record<string, string>;
 }
 
 export interface MarketState {
@@ -182,6 +195,7 @@ export interface MarketState {
   drivers: MarketDriver[];
   teams: MarketTeam[];
   manufacturers: Manufacturer[];
+  oilPartners: OilPartner[];
   contracts: Contract[];
   /** Team ids in finishing order, a list for each championship. The game fills it in when a season ends. */
   standings: string[][];
@@ -195,6 +209,8 @@ export interface MarketState {
 export type MarketDecision =
   /** `manufacturers`: this customer team's first choice. */
   | { type: 'manufacturer'; team: string; manufacturer: string; seasons: number }
+  /** `partners`: this team's oil partner. */
+  | { type: 'partner'; team: string; partner: string; seasons: number }
   /** `retain`: to the driver who had the seat. `bid`: to a free agent. */
   | ({ type: 'offer' } & Offer)
   /** `place`: no factory driver in this seat. `retain`: let the driver go. `bid`: no offer for this seat this round. */
@@ -210,6 +226,7 @@ export type RejectReason =
   | 'no-such-manufacturer'
   /** The manufacturer had enough better customers. The team got its next choice. */
   | 'no-place'
+  | 'no-such-partner'
   | 'no-such-seat'
   | 'seat-taken'
   | 'already-decided'
@@ -226,9 +243,13 @@ export interface RejectedDecision {
   reason: RejectReason;
 }
 
+export type TyreRule = { rule: 'single'; supplier: string } | { rule: 'open'; suppliers: string[] };
+
 export interface MarketConfig {
   /** What the market changes in this series' races. Without pace, drivers don't look at the car, only at results. */
-  effects: { pace: boolean; reliability: boolean };
+  effects: { pace: boolean; reliability: boolean; fuel: boolean };
+  /** One supplier for everybody, or several that compete. Only 'single' works for now. */
+  tyres: TyreRule;
   bidRounds: number;
   maxSeasons: number;
   /**
@@ -244,6 +265,8 @@ export interface MarketConfig {
     /** How much each thing counts when a team chooses. Together 1. Without pace, `car` doesn't count. */
     weights: { car: number; price: number; support: number; history: number };
   };
+  /** Oil deals: how long at most, and how much each thing counts when a team chooses. */
+  oil: { maxSeasons: number; weights: { cash: number; pace: number; fuel: number; reliability: number } };
   /** Drivers a manufacturer pays to race for its customers: how many each, and the most it pays one in a season. */
   factory: { drivers: number; salary: number };
   /** What the worst and the best driver usually earn in a season, in credits. */

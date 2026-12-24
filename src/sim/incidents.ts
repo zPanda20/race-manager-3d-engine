@@ -56,6 +56,9 @@ export function defaultBarrier(race: Race, car: Car, { speed, across }: BarrierI
   }
 }
 
+/** Of all failures. The others are the engine or the whole car. */
+const PUNCTURES = 0.45;
+
 /** Once a second: the chance of a mechanical failure. */
 export function defaultFailures(race: Race): void {
   const { rng } = race;
@@ -64,9 +67,15 @@ export function defaultFailures(race: Race): void {
   for (const c of race.cars) {
     if (!race.racing(c) || c.lap < 1) continue;
     const p = (k.failureRate + k.damageFailureFactor * c.damage) * (0.8 + (c.aggr / 100) * 0.4);
-    if (rng() >= p / raceSeconds) continue;
-    const u = rng();
-    if (u < 0.45 && !c.puncture) race.fail(c, 'puncture');
+    // `engineRisk` changes how often the engine or the car fails, and leaves punctures alone. A car that
+    // already has a puncture can't get another, so all of its failures are of the other kind.
+    const punctures = c.puncture ? 0 : PUNCTURES;
+    const total = c.engineRisk === 1 ? 1 : punctures + (1 - punctures) * c.engineRisk;
+    if (rng() >= (p * total) / raceSeconds) continue;
+    let u = rng();
+    // Back to the shares below, which are those of a car with the usual risk.
+    if (c.engineRisk !== 1) u = u * total < punctures ? u * total : punctures + (u * total - punctures) / c.engineRisk;
+    if (u < PUNCTURES && !c.puncture) race.fail(c, 'puncture');
     else if (u < 0.85 && !c.engine) race.fail(c, 'engine');
     else race.fail(c, 'retired');
   }

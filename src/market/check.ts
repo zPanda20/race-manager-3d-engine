@@ -14,6 +14,8 @@ export function marketProblems(state: MarketState): string[] {
 
   const known = new Set(state.drivers.map((d) => d.id));
   const makers = new Set(state.manufacturers.map((m) => m.id));
+  const partners = new Set(state.oilPartners.map((p) => p.id));
+  once('oil partners', state.oilPartners.map((p) => p.id));
   const contracts = new Map(state.contracts.map((c) => [c.driver, c]));
   if (contracts.size !== state.contracts.length) out.push('a driver has two contracts');
   const customers = new Map<string, number>();
@@ -23,6 +25,8 @@ export function marketProblems(state: MarketState): string[] {
   for (const team of state.teams) {
     if (!makers.has(team.manufacturer)) out.push(`${team.id}: unknown manufacturer "${team.manufacturer}"`);
     if (team.kind === 'customer' && team.manufacturerUntil < state.season) out.push(`${team.id}'s deal with ${team.manufacturer} has run out`);
+    if (!partners.has(team.oil.partner)) out.push(`${team.id}: unknown oil partner "${team.oil.partner}"`);
+    else if (team.oil.until < state.season) out.push(`${team.id}'s deal with ${team.oil.partner} has run out`);
     const leads = team.seats.filter((s) => s.driver && contracts.get(s.driver)?.status === 'lead');
     if (leads.length > 1) out.push(`${team.id} has two lead drivers`);
     for (const { id, driver } of team.seats) {

@@ -1,5 +1,5 @@
 /** Plays made-up series and checks everything that must always hold. Used by the tests and by market-check. */
-import { marketProblems, startOffSeason, stepOffSeason, type MarketState, type OffSeasonPhase } from '../../src/market.ts';
+import { entryEffects, marketProblems, OIL_TYPES, partnerProblems, startOffSeason, stepOffSeason, type MarketState, type OffSeasonPhase, type OilType } from '../../src/market.ts';
 import { MadeUpSeries, type SeriesShape } from './marketSeries.ts';
 
 export interface Counts {
@@ -24,16 +24,25 @@ export interface Counts {
   placed: number;
   recalled: number;
   rescued: number;
+  /** Titles won, and seasons raced, by teams with each type of oil partner. */
+  titles: Record<OilType, number>;
+  raced: Record<OilType, number>;
 }
 
-export const noCounts = (): Counts => ({ offSeasons: 0, drivers: 0, changedTeam: 0, lostSeat: 0, open: 0, filled: 0, accepted: 0, rejected: 0, teams: 0, broke: 0, customers: 0, deals: 0, swaps: 0, placed: 0, recalled: 0, rescued: 0 });
+const noTypes = () => Object.fromEntries(Object.keys(OIL_TYPES).map((type) => [type, 0])) as Record<OilType, number>;
+
+export const noCounts = (): Counts => ({ offSeasons: 0, drivers: 0, changedTeam: 0, lostSeat: 0, open: 0, filled: 0, accepted: 0, rejected: 0, teams: 0, broke: 0, customers: 0, deals: 0, swaps: 0, placed: 0, recalled: 0, rescued: 0, titles: noTypes(), raced: noTypes() });
 
 export function add(to: Counts, more: Counts): void {
-  for (const key of Object.keys(to) as (keyof Counts)[]) to[key] += more[key];
+  for (const [key, value] of Object.entries(more)) {
+    if (typeof value === 'number') (to as unknown as Record<string, number>)[key]! += value;
+    else for (const [type, n] of Object.entries(value as Record<OilType, number>)) to[key as 'titles' | 'raced'][type as OilType] += n;
+  }
 }
 
 const NEXT: Record<OffSeasonPhase, (OffSeasonPhase | null)[]> = {
-  manufacturers: ['place'],
+  manufacturers: ['partners'],
+  partners: ['place'],
   place: ['place-answers'],
   'place-answers': ['retain'],
   retain: ['retain-answers'],
@@ -61,13 +70,23 @@ export function auditSeries(shape: SeriesShape, seed: number, seasons: number, p
     throw new Error(`${shape.name}, seed ${seed}, season ${series.state.season}: ${what}`);
   };
   const same = (a: unknown, b: unknown, what: string) => JSON.stringify(a) === JSON.stringify(b) || fail(what);
-  const start = marketProblems(series.state);
+  const start = [...marketProblems(series.state), ...partnerProblems(series.state, config)];
   if (start.length) fail(start.join('; '));
 
   for (let i = 0; i < seasons; i++) {
     series.finishSeason();
     const ended = freeze(series.state);
     const before = seatsOf(ended);
+    const oilOf = (s: MarketState, partner: string) => s.oilPartners.find((p) => p.id === partner)!;
+    for (const t of ended.teams) {
+      const { type } = oilOf(ended, t.oil.partner);
+      counts.raced[type]++;
+      if (ended.standings.some((table) => table[0] === t.id)) counts.titles[type]++;
+      const e = entryEffects(ended, t.id, config);
+      if (e.pace < 0.995 || e.pace > 1.003 || (!config.effects.pace && e.pace !== 1)) fail(`${t.id} has pace ${e.pace}`);
+      if (e.fuelBurn < 0.97 || e.fuelBurn > 1 || (!config.effects.fuel && e.fuelBurn !== 1)) fail(`${t.id} has fuel burn ${e.fuelBurn}`);
+      if (e.engineRisk !== (config.effects.reliability ? OIL_TYPES[type].engineRisk : 1)) fail(`${t.id} has engine risk ${e.engineRisk}`);
+    }
     series.state = freeze(startOffSeason(ended, config));
     same(startOffSeason(ended, config), series.state, 'startOffSeason gave two results');
     counts.open += series.state.teams.flatMap((t) => t.seats).filter((x) => x.driver === null).length;
@@ -75,7 +94,7 @@ export function auditSeries(shape: SeriesShape, seed: number, seasons: number, p
     const news = new Set<string>();
     const recalled = new Set<string>();
     for (let steps = 0; series.state.offSeason; steps++) {
-      if (steps > 2 * config.bidRounds + 6) fail('the off-season never ends');
+      if (steps > 2 * config.bidRounds + 7) fail('the off-season never ends');
       const s = series.state;
       const { phase, bidRound } = s.offSeason!;
       const decisions = players ? series.randomDecisions(8) : [];
@@ -109,6 +128,7 @@ export function auditSeries(shape: SeriesShape, seed: number, seasons: number, p
         same(step.news.filter((n) => n.type === 'factory-recall').flatMap((n) => n.drivers).sort(), back.sort(), 'the news about drivers called back is not true');
         for (const id of back) recalled.add(id);
       }
+      if (phase !== 'partners') same(step.state.teams.map((t) => t.oil), s.teams.map((t) => t.oil), `an oil partner changed in ${phase}`);
       counts.rejected += step.rejected.length;
       counts.accepted += decisions.length - step.rejected.length;
       series.state = step.state;
@@ -129,8 +149,14 @@ export function auditSeries(shape: SeriesShape, seed: number, seasons: number, p
         const c = contracts.get(x.driver!)!;
         return sum + (team.kind === 'customer' && c.holder.type === 'manufacturer' ? 0 : c.salary) - drivers.get(x.driver!)!.backing;
       }, 0);
-      if (Math.abs(old.money + prize - price - wages - team.money) > 0.1) fail(`${team.id} has ${team.money}, not ${old.money + prize - price - wages}`);
+      const partner = oilOf(s, team.oil.partner);
+      const oil = partner.cash * OIL_TYPES[partner.type].cash * team.seats.length;
+      if (Math.abs(old.money + prize - price - wages + oil - team.money) > 0.1) fail(`${team.id} has ${team.money}, not ${old.money + prize - price - wages + oil}`);
 
+      if (team.oil.partner !== old.oil.partner && old.oil.until > ended.season) fail(`${team.id} left an oil deal that still ran`);
+      if (old.oil.until > ended.season) same(team.oil, old.oil, `${team.id} has another oil deal`);
+      else if (team.oil.until < s.season || team.oil.until >= s.season + config.oil.maxSeasons) fail(`${team.id}'s oil deal has a wrong length`);
+      if (config.tyres.rule !== 'single' || team.tyre !== config.tyres.supplier) fail(`${team.id} is on ${team.tyre} tyres`);
       const swapped = team.manufacturer !== old.manufacturer;
       if (swapped && old.kind === 'factory') fail(`${team.id} is a factory team and changed manufacturer`);
       if (swapped && old.manufacturerUntil > ended.season) fail(`${team.id} left a deal that still ran`);

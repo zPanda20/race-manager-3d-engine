@@ -7,6 +7,7 @@
 import { fork } from 'node:child_process';
 import { availableParallelism } from 'node:os';
 import { add, auditSeries, noCounts, type Counts } from '../test/fixtures/marketAudit.ts';
+import type { OilType } from '../src/market.ts';
 import { SHAPES } from '../test/fixtures/marketSeries.ts';
 
 const [series = 200, seasons = 20, part, parts = 1] = process.argv.slice(2).map(Number);
@@ -16,6 +17,12 @@ const row = (cells: string[]) => console.log(cells.map((c, i) => (i ? c.padStart
 const TARGET = [0.2, 0.35] as const;
 /** Customer teams changing manufacturer in an off-season. */
 const SWAPS = [0.1, 0.2] as const;
+/** Titles won by teams with one type of oil partner. With only two types one always has half, so it doesn't count there. */
+const TITLES = 0.5;
+
+const types = (c: Counts) => (Object.keys(c.raced) as OilType[]).filter((type) => c.raced[type]);
+const sum = (of: Record<OilType, number>) => Object.values(of).reduce((a, b) => a + b, 0);
+const mostTitles = (c: Counts) => Math.max(...Object.values(c.titles)) / sum(c.titles);
 
 /** Play every series whose number belongs to this part. */
 function play(own: number): [string, Counts][] {
@@ -63,7 +70,7 @@ async function report(): Promise<void> {
   for (const [name, c] of totals) {
     const share = c.changedTeam / c.drivers;
     const swaps = c.swaps / c.customers;
-    const ok = share >= TARGET[0] && share <= TARGET[1] && swaps >= SWAPS[0] && swaps <= SWAPS[1];
+    const ok = share >= TARGET[0] && share <= TARGET[1] && swaps >= SWAPS[0] && swaps <= SWAPS[1] && (types(c).length < 3 || mostTitles(c) <= TITLES);
     // Players who decide at random don't say anything about the tuning.
     if (!ok && !name.endsWith('players')) missed++;
     row([name, `${c.offSeasons}`, pct(c.changedTeam, c.drivers), pct(c.lostSeat, c.drivers), `${(c.open / c.offSeasons).toFixed(1)}`, pct(c.filled, c.open), pct(c.broke, c.teams)]);
@@ -72,7 +79,9 @@ async function report(): Promise<void> {
   console.log();
   row(['', 'deals ended', 'swapped', 'placed', 'called back', 'found a seat']);
   for (const [name, c] of totals) row([name, pct(c.deals, c.customers), pct(c.swaps, c.customers), (c.placed / c.offSeasons).toFixed(1), (c.recalled / c.offSeasons).toFixed(2), pct(c.rescued, c.recalled)]);
+  console.log('\nTitles won with each type of oil partner (and its share of the teams)');
+  for (const [name, c] of totals) console.log(`  ${name}: ${types(c).map((type) => `${type} ${pct(c.titles[type], sum(c.titles))} (${pct(c.raced[type], sum(c.raced))})`).join(', ')}`);
   console.log(`\nEverything that must hold does, in ${series} series of ${seasons} seasons (${((Date.now() - started) / 1000).toFixed(0)} s).`);
-  console.log(`Targets: ${TARGET[0] * 100} to ${TARGET[1] * 100}% of drivers change team, and ${SWAPS[0] * 100} to ${SWAPS[1] * 100}% of customer teams change manufacturer. ${missed ? `${missed} kind(s) of series miss one.` : 'Every kind of series meets both.'} Series with players don't count for this: they decide at random.`);
+  console.log(`Targets: ${TARGET[0] * 100} to ${TARGET[1] * 100}% of drivers change team, ${SWAPS[0] * 100} to ${SWAPS[1] * 100}% of customer teams change manufacturer, and no type of oil partner wins over ${TITLES * 100}% of titles where there are more than two. ${missed ? `${missed} kind(s) of series miss one.` : 'Every kind of series meets them.'} Series with players don't count for this: they decide at random.`);
   if (missed) process.exitCode = 1;
 }

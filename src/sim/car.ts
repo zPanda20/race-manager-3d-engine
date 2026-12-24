@@ -76,6 +76,8 @@ export interface Car<X = any> {
   damage: number;
   puncture: boolean;
   engine: boolean;
+  /** Multiplies the chance of an engine failure or a retirement. */
+  engineRisk: number;
   unsettleT: number;
   spinRate: number;
   // This step's targets, set by decide().

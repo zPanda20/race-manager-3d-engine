@@ -295,6 +295,7 @@ export const openWheel: RulesPlugin<MyCar, { safetyCar: boolean }> = {
 | Asking again after a late call | `race.planBranch(car, null)` and `delete car.branchDecided.pit` |
 | No overtaking | `mayPass` |
 | Penalties, breakdowns, spins | `race.addPenalty`, `race.fail`, `race.startSpin` |
+| Cars that break down more or less often than others | `engineRisk` from `setupCar`. It multiplies the chance of an engine failure or a retirement, not of a puncture |
 | Your own contact, barrier or failure rules | `onContact`, `onBarrier`, `failures`. `defaultContact`, `defaultBarrier` and `defaultFailures` can be called from them |
 | When the race ends | `isFinished`: for example everyone at the line once the winner is home |
 | News for players and the director | `race.event(type, cars, value?, note?)` |

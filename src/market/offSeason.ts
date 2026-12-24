@@ -1,6 +1,7 @@
 /** From the end of one season to the start of the next. */
 import { marketProblems } from './check.ts';
 import { agreeDeals, choiceProblem } from './manufacturers.ts';
+import { bestPartner, oilCash, partnerProblem, partnerProblems, withoutOil } from './partners.ts';
 import { namedRandom } from './random.ts';
 import type { Contract, ContractStatus, MarketConfig, MarketDecision, MarketNews, MarketState, MarketTeam, MoveReason, NewsType, Offer, OffSeason, RejectedDecision, RejectReason, Seat } from './types.ts';
 import { leastScore, offerScore, usualSalary, View } from './value.ts';
@@ -25,6 +26,8 @@ const LEARNED = 0.3;
 /** Close the season: contracts end, drivers get a year older and the teams get their prize money. */
 export function startOffSeason(state: MarketState, config: MarketConfig): MarketState {
   if (state.offSeason) throw new Error('The off-season is on already.');
+  const unsuited = partnerProblems(state, config);
+  if (unsuited.length) throw new Error(`These partners or tyres don't suit the series: ${unsuited.join('; ')}.`);
   const listed = state.standings.flat();
   if (listed.length !== state.teams.length || state.teams.some((t) => !listed.includes(t.id))) throw new Error('state.standings must have every team exactly once.');
   const s = copyOf(state);
@@ -61,7 +64,7 @@ export function startOffSeason(state: MarketState, config: MarketConfig): Market
       if (!alive.has(driver)) s.moves.push({ season: s.season + 1, round: null, driver, from: team.id, to: null, reason: 'retired', facts: {} });
       if (!signed.has(driver)) seat.driver = null;
     }
-  s.offSeason = { phase: 'manufacturers', bidRound: 1, offers: [], from, recalled: {} };
+  s.offSeason = { phase: 'manufacturers', bidRound: 1, offers: [], from, recalled: {}, swapped: {} };
   return s;
 }
 
@@ -100,6 +103,10 @@ class Step {
     switch (off.phase) {
       case 'manufacturers':
         this.chooseManufacturers(decisions);
+        off.phase = 'partners';
+        break;
+      case 'partners':
+        this.choosePartners(decisions);
         off.phase = 'place';
         break;
       case 'place':
@@ -178,6 +185,7 @@ class Step {
       const old = team.manufacturer;
       if (manufacturer === old) continue;
       team.manufacturer = manufacturer;
+      s.offSeason.swapped[team.id] = old;
       team.setupKnowledge = NEW_SETUP;
       const facts = { from: old, to: manufacturer, seasons, together: team.brandHistory[old]! };
       this.report('manufacturer-swap', team.id, [], [team.id], facts, 30 + 40 * this.view.teamPlace(team.id));
@@ -191,6 +199,25 @@ class Step {
         this.report('factory-recall', contract.driver, [contract.driver], [team.id], { manufacturer: old, to: manufacturer }, 75 + 25 * this.view.place(contract.driver));
       }
     }
+  }
+
+  private choosePartners(decisions: readonly MarketDecision[]): void {
+    const { s, config } = this;
+    const choices = new Map<string, Extract<MarketDecision, { type: 'partner' }>>();
+    for (const d of decisions) {
+      const reason = d.type !== 'partner' ? 'wrong-phase' : choices.has(d.team) ? 'already-decided' : partnerProblem(s, d, config);
+      if (reason) this.reject(d, reason);
+      else if (d.type === 'partner') choices.set(d.team, d);
+    }
+    for (const team of withoutOil(s)) {
+      const choice = choices.get(team.id);
+      const partner = choice ? s.oilPartners.find((p) => p.id === choice.partner)! : bestPartner(s, this.view, team);
+      const seasons = choice?.seasons ?? 1 + Math.floor(namedRandom(s.seed, s.season, `partners/seasons/${team.id}`) * config.oil.maxSeasons);
+      const old = team.oil.partner;
+      team.oil = { partner: partner.id, until: s.season + seasons };
+      if (partner.id !== old) this.report('partner-signed', team.id, [], [team.id], { from: old, to: partner.id, kind: partner.type, seasons }, 10 + 25 * this.view.teamPlace(team.id));
+    }
+    if (config.tyres.rule === 'single') for (const team of s.teams) team.tyre = config.tyres.supplier;
   }
 
   /** Manufacturers put their own drivers in open seats, then make offers to new ones for their customers. */
@@ -289,7 +316,7 @@ class Step {
     const { phase } = this.s.offSeason;
     const decided = new Set<string>();
     for (const d of decisions) {
-      if (d.type === 'answer' || d.type === 'manufacturer') {
+      if (d.type === 'answer' || d.type === 'manufacturer' || d.type === 'partner') {
         this.reject(d, 'wrong-phase');
         continue;
       }
@@ -345,9 +372,14 @@ class Step {
     return team.kind === 'factory' ? 0 : this.s.manufacturers.find((m) => m.id === team.manufacturer)!.price;
   }
 
-  /** What a team can still promise for next season, after its cars, its contracts and the offers it has out. */
+  /** What a team's oil partner pays it for a season. */
+  private oilMoney(team: MarketTeam): number {
+    return oilCash(this.s.oilPartners.find((p) => p.id === team.oil.partner)!, team);
+  }
+
+  /** What a team can still promise for next season, with its oil money and after its cars, its contracts and the offers it has out. */
   private moneyLeft(team: MarketTeam): number {
-    return team.money - this.carPrice(team) - this.mates(team).reduce((sum, id) => sum + this.pays(team, id), 0) - this.offersOf(team).reduce((sum, o) => sum + o.salary, 0);
+    return team.money + this.oilMoney(team) - this.carPrice(team) - this.mates(team).reduce((sum, id) => sum + this.pays(team, id), 0) - this.offersOf(team).reduce((sum, o) => sum + o.salary, 0);
   }
 
   /** The AI's offer to a driver, or null if the team can't pay anything near what they usually earn. */
@@ -512,7 +544,7 @@ class Step {
       this.tell('released', driver, [from], { lastSeason: s.season });
     }
     for (const team of s.teams) {
-      team.money = cents(team.money - this.carPrice(team));
+      team.money = cents(team.money + this.oilMoney(team) - this.carPrice(team));
       for (const id of this.mates(team)) team.money = cents(team.money - this.pays(team, id) + this.view.drivers.get(id)!.backing);
     }
     s.season++;
