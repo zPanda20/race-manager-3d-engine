@@ -32,7 +32,7 @@ Game rules are **plug-ins**:
 ```
 npm ci
 npm test
-npm run market-check   # 200 made-up series of 20 seasons, in a minute or two
+npm run market-check   # 200 made-up series of 20 seasons, in a few minutes
 npm run demo        # a live race that takes orders; add ?race=rallycross for RallyX's rules
 ```
 

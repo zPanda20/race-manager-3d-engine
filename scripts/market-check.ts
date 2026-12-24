@@ -50,7 +50,7 @@ if (part !== undefined) {
 
 async function report(): Promise<void> {
   const started = Date.now();
-  const processes = Math.max(1, Math.min(6, availableParallelism() - 2));
+  const processes = Math.max(1, Math.min(4, availableParallelism() - 1));
   const totals = new Map<string, Counts>();
   for (const list of await Promise.all(Array.from({ length: processes }, (_, i) => inProcess(i, processes))))
     for (const [key, c] of list) {
