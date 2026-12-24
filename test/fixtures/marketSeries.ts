@@ -8,17 +8,23 @@ export interface SeriesShape {
   tables: number[];
   seats: number;
   spare: number;
+  /** How many manufacturers there are, and how many of them have a factory team. */
+  makers: number;
+  factories: number;
   /** 'skill': 1 to 20 made into 0-100. 'rating': 0-100, close together. */
   ratings: 'skill' | 'rating';
   config: MarketConfig;
 }
 
+/** Without the car to look at, brand history has to count for more, or teams change too often. */
+const EQUAL_CARS = { ...DEFAULT_MARKET.deals, weights: { car: 0, price: 0.32, support: 0.37, history: 0.31 } };
+
 export const SHAPES: SeriesShape[] = [
   // Parc Fermé: 12 of its 27 teams race, and the other drivers are free agents.
-  { name: 'open-wheel', tables: [12], seats: 2, spare: 38, ratings: 'skill', config: { ...DEFAULT_MARKET, restless: 0.26 } },
+  { name: 'open-wheel', tables: [12], seats: 2, spare: 38, makers: 5, factories: 3, ratings: 'skill', config: { ...DEFAULT_MARKET, restless: 0.26 } },
   // RallyX: three regions of 24 teams with four cars, all equal.
-  { name: 'rallycross', tables: [24, 24, 24], seats: 4, spare: 44, ratings: 'rating', config: { ...DEFAULT_MARKET, restless: 0.19, effects: { pace: false, reliability: true } } },
-  { name: 'gt', tables: [15], seats: 2, spare: 10, ratings: 'rating', config: DEFAULT_MARKET },
+  { name: 'rallycross', tables: [24, 24, 24], seats: 4, spare: 44, makers: 12, factories: 6, ratings: 'rating', config: { ...DEFAULT_MARKET, restless: 0.19, deals: EQUAL_CARS, effects: { pace: false, reliability: true } } },
+  { name: 'gt', tables: [15], seats: 2, spare: 10, makers: 6, factories: 4, ratings: 'rating', config: DEFAULT_MARKET },
 ];
 
 const REGIONS = ['north', 'south', 'east'];
@@ -50,19 +56,28 @@ export class MadeUpSeries {
     this.shape = shape;
     this.rng = createRng(seed);
     const { rng } = this;
-    this.makers = Array.from({ length: 6 }, (_, i) => `maker-${i + 1}`);
+    this.makers = Array.from({ length: shape.makers }, (_, i) => `maker-${i + 1}`);
     const count = shape.tables.reduce((a, b) => a + b, 0);
     const drivers = Array.from({ length: count * shape.seats + shape.spare }, () => this.newDriver(18 + Math.floor(rng() * 20)));
     const teams: MarketTeam[] = [];
+    // One or two places more than there are customer teams for.
+    const slots = Math.ceil((count - shape.factories) / shape.makers) + 1;
+    // Factory teams are spread over the championships. The others fill the places in turn.
+    const every = Math.floor(count / shape.factories);
+    let factories = 0;
+    let customers = Math.floor(rng() * shape.makers);
     for (const [t, size] of shape.tables.entries())
       for (let i = 0; i < size; i++) {
         const id = `team-${t + 1}-${i + 1}`;
+        const factory = teams.length % every === 0 && factories < shape.factories;
+        const manufacturer = this.makers[factory ? factories++ : customers++ % shape.makers]!;
         teams.push({
           id,
-          kind: 'customer',
-          manufacturer: pick(rng, this.makers),
-          manufacturerUntil: 99,
+          kind: factory ? 'factory' : 'customer',
+          manufacturer,
+          manufacturerUntil: 1 + Math.floor(rng() * 3),
           setupKnowledge: 1,
+          brandHistory: { [manufacturer]: Math.floor(rng() * 8) },
           oil: { partner: 'none', until: 99 },
           tyre: 'control',
           money: 20 + Math.floor(rng() * 40),
@@ -77,9 +92,13 @@ export class MadeUpSeries {
       season: 1,
       drivers,
       teams,
-      manufacturers: this.makers.map((id) => ({ id, carLevel: 40 + Math.floor(rng() * 61), price: 5, support: 50, customerSlots: 99 })),
+      manufacturers: this.makers.map((id) => ({ id, carLevel: 40 + Math.floor(rng() * 61), price: 2 + Math.floor(rng() * 7), support: Math.floor(rng() * 101), customerSlots: slots })),
       contracts: teams.flatMap((team) =>
-        team.seats.map((seat) => ({ driver: seat.driver!, holder: { type: 'team' as const, id: team.id }, from: 1, until: 1 + Math.floor(rng() * 3), salary: 5, buyout: 10, status: 'equal' as const })),
+        team.seats.map((seat) => ({
+          driver: seat.driver!,
+          ...(team.kind === 'factory' ? { holder: { type: 'manufacturer' as const, id: team.manufacturer }, placedAt: team.id } : { holder: { type: 'team' as const, id: team.id } }),
+          from: 1, until: 1 + Math.floor(rng() * 3), salary: 5, buyout: 10, status: 'equal' as const,
+        })),
       ),
       standings: [],
       offSeason: null,
@@ -121,6 +140,13 @@ export class MadeUpSeries {
     const seats = [...state.teams.flatMap((t) => t.seats.map((x) => x.id)), 'nowhere/1'];
     const drivers = [...state.drivers.map((d) => d.id), 'nobody'];
     const off = state.offSeason!;
+    if (off.phase === 'manufacturers' && rng() < 0.9)
+      return Array.from({ length: count }, () => ({
+        type: 'manufacturer',
+        team: pick(rng, [...state.teams.map((t) => t.id), 'no-team']),
+        manufacturer: pick(rng, [...this.makers, 'no-maker']),
+        seasons: 1 + Math.floor(rng() * 4),
+      }));
     return Array.from({ length: count }, (): MarketDecision => {
       const seat = pick(rng, seats);
       const what = rng();

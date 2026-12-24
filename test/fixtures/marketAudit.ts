@@ -16,15 +16,26 @@ export interface Counts {
   rejected: number;
   teams: number;
   broke: number;
+  /** Customer teams, how many deals ended, and how many teams changed manufacturer. */
+  customers: number;
+  deals: number;
+  swaps: number;
+  /** Factory drivers at customer teams, those called back, and how many of those got a seat again. */
+  placed: number;
+  recalled: number;
+  rescued: number;
 }
 
-export const noCounts = (): Counts => ({ offSeasons: 0, drivers: 0, changedTeam: 0, lostSeat: 0, open: 0, filled: 0, accepted: 0, rejected: 0, teams: 0, broke: 0 });
+export const noCounts = (): Counts => ({ offSeasons: 0, drivers: 0, changedTeam: 0, lostSeat: 0, open: 0, filled: 0, accepted: 0, rejected: 0, teams: 0, broke: 0, customers: 0, deals: 0, swaps: 0, placed: 0, recalled: 0, rescued: 0 });
 
 export function add(to: Counts, more: Counts): void {
   for (const key of Object.keys(to) as (keyof Counts)[]) to[key] += more[key];
 }
 
 const NEXT: Record<OffSeasonPhase, (OffSeasonPhase | null)[]> = {
+  manufacturers: ['place'],
+  place: ['place-answers'],
+  'place-answers': ['retain'],
   retain: ['retain-answers'],
   'retain-answers': ['bid', 'fill'],
   bid: ['answers'],
@@ -62,8 +73,9 @@ export function auditSeries(shape: SeriesShape, seed: number, seasons: number, p
     counts.open += series.state.teams.flatMap((t) => t.seats).filter((x) => x.driver === null).length;
 
     const news = new Set<string>();
+    const recalled = new Set<string>();
     for (let steps = 0; series.state.offSeason; steps++) {
-      if (steps > 2 * config.bidRounds + 3) fail('the off-season never ends');
+      if (steps > 2 * config.bidRounds + 6) fail('the off-season never ends');
       const s = series.state;
       const { phase, bidRound } = s.offSeason!;
       const decisions = players ? series.randomDecisions(8) : [];
@@ -74,12 +86,28 @@ export function auditSeries(shape: SeriesShape, seed: number, seasons: number, p
       if (!NEXT[phase].includes(step.state.offSeason?.phase ?? null)) fail(`${phase} went on to ${step.state.offSeason?.phase}`);
       if (bidRound > config.bidRounds && phase !== 'fill') fail('too many rounds of bidding');
       const signed = seatsOf(step.state);
-      for (const [driver, team] of seatsOf(s)) if (signed.get(driver) !== team) fail(`${driver} lost a seat they had signed for`);
+      const holders = new Map(s.contracts.map((c) => [c.driver, c.holder]));
+      for (const [driver, team] of seatsOf(s)) {
+        const to = signed.get(driver);
+        if (to === team) continue;
+        const holder = holders.get(driver)!;
+        const old = s.teams.find((t) => t.id === team)!;
+        const next = step.state.teams.find((t) => t.id === (to ?? team))!;
+        const called = phase === 'manufacturers' && !to && next.manufacturer !== old.manufacturer;
+        const promoted = phase === 'place' && old.kind === 'customer' && next.kind === 'factory' && next.manufacturer === holder.id;
+        if (holder.type !== 'manufacturer' || !(called || promoted)) fail(`${driver} lost a seat they had signed for`);
+      }
+      if (phase !== 'manufacturers') same(step.state.teams.map((t) => t.manufacturer), s.teams.map((t) => t.manufacturer), `a manufacturer changed in ${phase}`);
       if (phase === 'fill') counts.filled += s.teams.flatMap((t) => t.seats).filter((x) => x.driver === null).length;
       for (const item of step.news) {
         if (news.has(item.id)) fail(`two news items are called ${item.id}`);
         news.add(item.id);
         if (item.importance < 0 || item.importance > 100) fail(`importance ${item.importance}`);
+      }
+      if (phase === 'manufacturers') {
+        const back = Object.keys(step.state.offSeason!.recalled);
+        same(step.news.filter((n) => n.type === 'factory-recall').flatMap((n) => n.drivers).sort(), back.sort(), 'the news about drivers called back is not true');
+        for (const id of back) recalled.add(id);
       }
       counts.rejected += step.rejected.length;
       counts.accepted += decisions.length - step.rejected.length;
@@ -87,6 +115,35 @@ export function auditSeries(shape: SeriesShape, seed: number, seasons: number, p
     }
 
     const s = series.state;
+    // Every team paid its cars and its own drivers, and nothing else.
+    const contracts = new Map(s.contracts.map((c) => [c.driver, c]));
+    const drivers = new Map(s.drivers.map((d) => [d.id, d]));
+    const teams = new Map(ended.teams.map((t) => [t.id, t]));
+    for (const team of s.teams) {
+      const old = teams.get(team.id)!;
+      const table = ended.standings.find((t) => t.includes(team.id))!;
+      const { first, last } = config.prize;
+      const prize = team.seats.length * (first + ((last - first) * table.indexOf(team.id)) / (table.length - 1));
+      const price = team.kind === 'customer' ? s.manufacturers.find((m) => m.id === team.manufacturer)!.price : 0;
+      const wages = team.seats.reduce((sum, x) => {
+        const c = contracts.get(x.driver!)!;
+        return sum + (team.kind === 'customer' && c.holder.type === 'manufacturer' ? 0 : c.salary) - drivers.get(x.driver!)!.backing;
+      }, 0);
+      if (Math.abs(old.money + prize - price - wages - team.money) > 0.1) fail(`${team.id} has ${team.money}, not ${old.money + prize - price - wages}`);
+
+      const swapped = team.manufacturer !== old.manufacturer;
+      if (swapped && old.kind === 'factory') fail(`${team.id} is a factory team and changed manufacturer`);
+      if (swapped && old.manufacturerUntil > ended.season) fail(`${team.id} left a deal that still ran`);
+      if (team.kind !== old.kind) fail(`${team.id} is no longer a ${old.kind} team`);
+      const knows = swapped ? 0.4 : Math.min(1, old.setupKnowledge + 0.3);
+      if (Math.abs(team.setupKnowledge - knows) > 1e-9) fail(`${team.id} knows ${team.setupKnowledge} about its cars, not ${knows}`);
+      if (team.kind === 'customer') {
+        counts.customers++;
+        if (old.manufacturerUntil <= ended.season) counts.deals++;
+        if (swapped) counts.swaps++;
+      }
+      for (const x of team.seats) if (team.kind === 'customer' && contracts.get(x.driver!)!.holder.type === 'manufacturer') counts.placed++;
+    }
     const problems = marketProblems(s);
     if (problems.length) fail(problems.join('; '));
     if (s.season !== ended.season + 1) fail('the season did not go up by one');
@@ -111,6 +168,8 @@ export function auditSeries(shape: SeriesShape, seed: number, seasons: number, p
       if (!to) counts.lostSeat++;
       else if (to !== from) counts.changedTeam++;
     }
+    counts.recalled += recalled.size;
+    for (const id of recalled) if (after.has(id)) counts.rescued++;
     counts.offSeasons++;
     counts.teams += s.teams.length;
     counts.broke += s.teams.filter((t) => t.money < 0).length;

@@ -16,9 +16,13 @@ export function marketProblems(state: MarketState): string[] {
   const makers = new Set(state.manufacturers.map((m) => m.id));
   const contracts = new Map(state.contracts.map((c) => [c.driver, c]));
   if (contracts.size !== state.contracts.length) out.push('a driver has two contracts');
+  const customers = new Map<string, number>();
+  for (const t of state.teams) if (t.kind === 'customer') customers.set(t.manufacturer, (customers.get(t.manufacturer) ?? 0) + 1);
+  for (const m of state.manufacturers) if ((customers.get(m.id) ?? 0) > m.customerSlots) out.push(`${m.id} has ${customers.get(m.id)} customer teams and room for ${m.customerSlots}`);
   const racing = new Set<string>();
   for (const team of state.teams) {
     if (!makers.has(team.manufacturer)) out.push(`${team.id}: unknown manufacturer "${team.manufacturer}"`);
+    if (team.kind === 'customer' && team.manufacturerUntil < state.season) out.push(`${team.id}'s deal with ${team.manufacturer} has run out`);
     const leads = team.seats.filter((s) => s.driver && contracts.get(s.driver)?.status === 'lead');
     if (leads.length > 1) out.push(`${team.id} has two lead drivers`);
     for (const { id, driver } of team.seats) {
@@ -32,8 +36,10 @@ export function marketProblems(state: MarketState): string[] {
       const contract = contracts.get(driver);
       if (!contract) out.push(`${driver} races without a contract`);
       else if ((contract.holder.type === 'team' ? contract.holder.id : contract.placedAt) !== team.id) out.push(`${driver} races for ${team.id} on another team's contract`);
+      else if (contract.holder.type === 'manufacturer' && contract.holder.id !== team.manufacturer) out.push(`${driver} is ${contract.holder.id}'s driver, but ${team.id} races with ${team.manufacturer}`);
       else if (contract.from > state.season || contract.until < state.season) out.push(`${driver}'s contract isn't for season ${state.season}`);
     }
   }
+  for (const driver of contracts.keys()) if (!racing.has(driver)) out.push(`${driver} has a contract but no seat`);
   return out;
 }
