@@ -13,7 +13,7 @@ Written against engine v0.4.0 and the `main` branches of `parc-ferme` and `Rally
 | Free agency | Every game has it. Drivers have contracts and move between teams. |
 | Manufacturers | Any team that isn't a factory team can swap manufacturer. Off-season only. |
 | Parc Fermé | Its manufacturers are **engine suppliers**. |
-| Oil partners | Oil sponsors are partners that change a team's performance and reliability. |
+| Oil partners | Oil sponsors are partners that can help with power, fuel efficiency, reliability, or a mix. |
 | Oil brands | **Real brands in games with real manufacturers, fictional ones in games without.** So real in RallyX, fictional in Parc Fermé. |
 | RallyX regions | Drivers can move between the three regions, **in the off-season only**. |
 | RallyX pace | For now all cars stay equal on pace. The market changes only reliability there. |
@@ -160,6 +160,7 @@ The market gives each entry one small object. The game's own rules plug-in appli
 interface EntryEffects {
   pace: number;        // multiplies pace, around 1
   engineRisk: number;  // multiplies the chance of an engine failure, around 1
+  fuelBurn: number;    // multiplies fuel use, around 1. See docs/RACING.md
 }
 ```
 
@@ -167,7 +168,7 @@ interface EntryEffects {
 - **All market effects together stay between 0.995 and 1.003.** Clamp it and test it.
 - Differences between the manufacturers' cars are each game's own business and aren't in here.
 
-Each series sets which effects count: `effects: { pace: boolean; reliability: boolean }`. **RallyX has `pace: false`**, so `pace` is always exactly 1 there. Its teams then choose a manufacturer on price, support and brand history, not car level.
+Each series sets which effects count: `effects: { pace: boolean; reliability: boolean; fuel: boolean }`. **RallyX has `pace: false` and `fuel: false`**, so both are always exactly 1 there. Its teams then choose a manufacturer on price, support and brand history, not car level.
 
 In `rules/openwheel`, `pace` belongs in `ownPace` in `setupCar`. Overtaking already multiplies the slipstream from that value, so it carries through. Raise the plug-in's `version`.
 
@@ -180,21 +181,25 @@ In `rules/openwheel`, `pace` belongs in `ownPace` in `setupCar`. Overtaking alre
 
 ## 5. Oil partners
 
-One per team, on a deal of 1 to 3 seasons. Every partner is a trade-off:
+One per team, on a deal of 1 to 3 seasons. Every partner is a trade-off. A partner may be good at one thing or fairly good at two, but never the best at everything:
 
-| Type | Pace | Engine risk | Cash |
-|---|---|---|---|
-| Power | +0.15% | × 1.25 | × 0.8 |
-| Endurance | −0.05% | × 0.6 | × 1.0 |
-| Budget | none | × 1.0 | × 1.6 |
+| Type | Pace | Fuel burn | Engine risk | Cash |
+|---|---|---|---|---|
+| Power | +0.15% | none | × 1.25 | × 0.8 |
+| Efficiency | none | −3% | × 1.0 | × 0.9 |
+| Endurance | −0.05% | none | × 0.6 | × 1.0 |
+| Power + efficiency | +0.08% | −1.5% | × 1.15 | × 0.75 |
+| Efficiency + endurance | none | −1.5% | × 0.8 | × 0.85 |
+| Budget | none | none | × 1.0 | × 1.6 |
 
-- **RallyX has no Power type** while its cars are equal on pace, because it would only be a worse engine there.
+- Efficiency works through fuel weight: less fuel to carry, or fewer laps of saving. It has no effect in a game without fuel.
+- **RallyX has only Endurance and Budget.** Its cars are equal on pace and it has no fuel, so the other types would do nothing or only harm there.
 - Several brands per type, with different cash, so two teams on the same type don't look the same. Add at least one brand per 6 teams.
 - Each game keeps its own brand list as data (`data/oil.json`), so the engine holds no brand names. Real in RallyX, fictional in Parc Fermé. A test checks that each game uses only its own list.
 - For real brands, the types are made up for the game. Write them as different strengths, never as one brand being bad.
 - Teams near trouble lean to Budget, teams with fragile results to Endurance, and title contenders to Power.
 
-**In Parc Fermé, cash and pace carry the choice.** At its failure rate a two-car team has about one failure in six 8-race seasons, so a partner's engine risk is rarely seen. That is why Power pays less. If `market-check` still shows Power winning too often, change the cash or the pace, not the failure rate.
+**In Parc Fermé, cash, pace and fuel carry the choice.** At its failure rate a two-car team has about one failure in six 8-race seasons, so a partner's engine risk is rarely seen. That is why Power pays less. If `market-check` still shows Power winning too often, change the cash or the pace, not the failure rate.
 
 ## 6. Tyres
 
@@ -325,7 +330,7 @@ RallyX's `CLAUDE.md` says "No budget, upgrades or contracts in v1". Free agency 
 - no move breaks the season limits in section 7
 - the phases run in order
 - no driver changes region during a season
-- `EntryEffects.pace` stays within its limits, and is exactly 1 for a series with `pace: false`
+- `EntryEffects.pace` stays within its limits, and `pace` and `fuelBurn` are exactly 1 for a series that switches them off
 - after any move, the livery stays with the seat and the helmet goes with the driver
 
 Targets, to tune toward:

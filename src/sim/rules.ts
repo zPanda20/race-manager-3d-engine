@@ -51,6 +51,8 @@ export interface CarSetup<X = any> {
   style: DrivingStyle;
   /** See drawStart(). */
   start: StartDraw;
+  /** Multiplies the chance that the engine or the whole car fails, but not that of a puncture. Default 1. */
+  engineRisk?: number;
   /** The plug-in's own state for this car. Plain JSON data. */
   ext: X;
 }

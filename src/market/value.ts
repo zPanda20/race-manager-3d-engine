@@ -2,7 +2,7 @@
 import { namedRandom } from './random.ts';
 import type { ContractStatus, Manufacturer, MarketConfig, MarketDriver, MarketState, MarketTeam, Offer } from './types.ts';
 
-const clamp = (v: number, min = 0, max = 1) => Math.max(min, Math.min(max, v));
+export const clamp = (v: number, min = 0, max = 1) => Math.max(min, Math.min(max, v));
 const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : 1);
 
 /** Looked up once for each step of the off-season. */
@@ -19,6 +19,8 @@ export class View {
   private readonly seatTeams: Map<string, MarketTeam>;
   private readonly carLevels: Map<string, number>;
   private readonly state: MarketState;
+  /** Team id to those who raced for it last season and haven't retired. */
+  private readonly lastDrivers = new Map<string, string[]>();
   /** The highest price a manufacturer asks. */
   readonly dearest: number;
   readonly config: MarketConfig;
@@ -34,7 +36,12 @@ export class View {
     [...state.drivers].sort((a, b) => b.overall - a.overall || byId(a, b)).forEach((d, i, all) => this.places.set(d.id, place(i, all.length)));
     for (const table of state.standings) table.forEach((id, i) => this.results.set(id, place(i, table.length)));
     [...state.teams].sort((a, b) => this.appeal(b) - this.appeal(a) || byId(a, b)).forEach((t, i, all) => this.teamPlaces.set(t.id, place(i, all.length)));
-    [...state.teams].sort((a, b) => b.money - a.money || byId(a, b)).forEach((t, i, all) => this.wealth.set(t.id, place(i, all.length)));
+    // Teams with the same money are equally rich.
+    for (const t of state.teams) this.wealth.set(t.id, place(state.teams.filter((x) => x.money > t.money).length, state.teams.length));
+    for (const [driver, seat] of Object.entries(state.offSeason?.from ?? {})) {
+      const team = this.seatTeams.get(seat)!.id;
+      if (this.drivers.has(driver)) this.lastDrivers.set(team, [...(this.lastDrivers.get(team) ?? []), driver]);
+    }
     this.dearest = Math.max(...state.manufacturers.map((m) => m.price));
   }
 
@@ -51,6 +58,20 @@ export class View {
   /** From 0, the least attractive team of all, to 1. */
   teamPlace(team: string): number {
     return this.teamPlaces.get(team)!;
+  }
+
+  /** Where a team finished in its championship, from 0 (last) to 1. */
+  result(team: string): number {
+    return this.results.get(team)!;
+  }
+
+  /** How far a team finished below what its car and drivers should have done, 0 to 1. */
+  shortfall(team: MarketTeam): number {
+    const drivers = this.lastDrivers.get(team.id) ?? [];
+    if (!drivers.length) return 0;
+    const strength = drivers.reduce((sum, id) => sum + this.place(id), 0) / drivers.length;
+    const car = this.carLevels.get(this.state.offSeason?.swapped[team.id] ?? team.manufacturer)!;
+    return clamp((this.config.effects.pace ? (strength + car) / 2 : strength) - this.result(team.id));
   }
 
   /** How rich a team is among all teams, 0 to 1. */

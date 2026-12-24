@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
-import { DEFAULT_MARKET, marketProblems, startOffSeason, stepOffSeason, type MarketDecision, type MarketState, type Offer, type OffSeasonPhase } from '../src/market.ts';
+import { DEFAULT_MARKET, entryEffects, marketProblems, OIL_TYPES, partnerProblems, startOffSeason, stepOffSeason, type MarketDecision, type MarketState, type Offer, type OffSeasonPhase, type OilType } from '../src/market.ts';
 import { auditSeries } from './fixtures/marketAudit.ts';
 import { MadeUpSeries, SHAPES } from './fixtures/marketSeries.ts';
 
@@ -223,18 +223,20 @@ test('a factory team never changes manufacturer, and other impossible deals are 
 });
 
 test('a manufacturer with too few places takes the best teams that ask', () => {
-  const state = ended(11);
-  const customers = state.standings[0]!.map((id) => state.teams.find((t) => t.id === id)!).filter((t) => t.kind === 'customer');
-  for (const t of customers) Object.assign(t, { manufacturerUntil: state.season, money: 100 });
-  const wanted = state.manufacturers[0]!;
-  wanted.customerSlots = 2;
-  for (const m of state.manufacturers.slice(1)) m.customerSlots = 20;
-  for (const t of customers) if (t.manufacturer === wanted.id) t.manufacturer = state.manufacturers[1]!.id;
-  // Same money and same prize for all, so that only the results are left.
-  const config = { ...DEFAULT_MARKET, prize: { first: 10, last: 10 } };
-  const step = stepOffSeason(startOffSeason(state, config), customers.map((t) => ({ type: 'manufacturer', team: t.id, manufacturer: wanted.id, seasons: 2 })), config);
-  assert.deepEqual(step.state.teams.filter((t) => t.kind === 'customer' && t.manufacturer === wanted.id).map((t) => t.id).sort(), customers.slice(0, 2).map((t) => t.id).sort());
-  assert.deepEqual(step.rejected.map((r) => r.reason), customers.slice(2).map(() => 'no-place'));
+  for (let seed = 0; seed < 20; seed++) {
+    const state = ended(seed);
+    const customers = state.standings[0]!.map((id) => state.teams.find((t) => t.id === id)!).filter((t) => t.kind === 'customer');
+    for (const t of customers) Object.assign(t, { manufacturerUntil: state.season, money: 100 });
+    const wanted = state.manufacturers[0]!;
+    wanted.customerSlots = 2;
+    for (const m of state.manufacturers.slice(1)) m.customerSlots = 20;
+    for (const t of customers) if (t.manufacturer === wanted.id) t.manufacturer = state.manufacturers[1]!.id;
+    // Same money and same prize for all, so that only the results are left.
+    const config = { ...DEFAULT_MARKET, prize: { first: 10, last: 10 } };
+    const step = stepOffSeason(startOffSeason(state, config), customers.map((t) => ({ type: 'manufacturer', team: t.id, manufacturer: wanted.id, seasons: 2 })), config);
+    assert.deepEqual(step.state.teams.filter((t) => t.kind === 'customer' && t.manufacturer === wanted.id).map((t) => t.id).sort(), customers.slice(0, 2).map((t) => t.id).sort());
+    assert.deepEqual(step.rejected.map((r) => r.reason), customers.slice(2).map(() => 'no-place'));
+  }
 });
 
 test('a team can keep factory drivers out of a seat', () => {
@@ -250,4 +252,103 @@ test('a team can keep factory drivers out of a seat', () => {
     assert.equal(after.teams.flatMap((t) => t.seats).find((s) => s.id === offer.seat)!.driver, null);
   }
   assert.ok(found > 0);
+});
+
+test('every oil type is a trade-off, and none is best at everything', () => {
+  // More is better for each of these.
+  const good = Object.values(OIL_TYPES).map((o) => [o.pace, -o.fuelBurn, -o.engineRisk, o.cash]);
+  for (const a of good) for (const b of good) if (a !== b) assert.ok(a.some((v, i) => v < b[i]!), `${a} is at least as good as ${b} everywhere`);
+});
+
+test("a team's deals reach the race within limits, and what a series switches off is exactly 1", () => {
+  const state = ended(12);
+  const team = state.teams[0]!;
+  const effects = (type: OilType, setupKnowledge: number, on = DEFAULT_MARKET.effects) => {
+    team.oil.partner = state.oilPartners.find((p) => p.type === type)!.id;
+    team.setupKnowledge = setupKnowledge;
+    return entryEffects(state, team.id, { ...DEFAULT_MARKET, effects: on });
+  };
+  assert.deepEqual(effects('power', 1), { pace: 1.0015, engineRisk: 1.25, fuelBurn: 1 });
+  assert.deepEqual(effects('efficiency', 1), { pace: 1, engineRisk: 1, fuelBurn: 0.97 });
+  assert.deepEqual(effects('budget', 1), { pace: 1, engineRisk: 1, fuelBurn: 1 });
+  const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-12, `${a} is not ${b}`);
+  close(effects('budget', 0.4).pace, 0.997);
+  close(effects('budget', 0.7).pace, 0.9985);
+  close(effects('budget', 0).pace, 0.997);
+  for (const type of Object.keys(OIL_TYPES) as OilType[])
+    for (const knowledge of [0, 0.4, 0.7, 1]) {
+      const { pace } = effects(type, knowledge);
+      assert.ok(pace >= 0.995 && pace <= 1.003);
+      assert.deepEqual(effects(type, knowledge, { pace: false, reliability: false, fuel: false }), { pace: 1, engineRisk: 1, fuelBurn: 1 });
+    }
+  // Even if the types are tuned further than they should be.
+  const { pace } = OIL_TYPES.power;
+  try {
+    OIL_TYPES.power.pace = 1.02;
+    assert.equal(effects('power', 1).pace, 1.003);
+    OIL_TYPES.power.pace = 0.9;
+    assert.equal(effects('power', 1).pace, 0.995);
+  } finally {
+    OIL_TYPES.power.pace = pace;
+  }
+});
+
+test("a player's oil partner counts, and impossible ones are turned down", () => {
+  const state = ended(13);
+  const [team, running] = state.teams as [MarketState['teams'][0], MarketState['teams'][0]];
+  team.oil.until = state.season;
+  running.oil.until = state.season + 1;
+  const off = until('partners', startOffSeason(state, DEFAULT_MARKET));
+  const other = state.oilPartners.find((p) => p.id !== team.oil.partner)!;
+  const step = stepOffSeason(off, [{ type: 'partner', team: team.id, partner: other.id, seasons: 3 }], DEFAULT_MARKET);
+  assert.deepEqual(step.rejected, []);
+  assert.deepEqual(step.state.teams[0]!.oil, { partner: other.id, until: state.season + 3 });
+  assert.deepEqual(step.news.find((n) => n.teams[0] === team.id)!.facts, { from: team.oil.partner, to: other.id, kind: other.type, seasons: 3 });
+  const why = (s: MarketState, ...list: [string, string, number][]) => stepOffSeason(s, list.map(([t, partner, seasons]) => ({ type: 'partner', team: t, partner, seasons })), DEFAULT_MARKET).rejected.map((r) => r.reason);
+  assert.deepEqual(why(off, [running.id, other.id, 1]), ['deal-running']);
+  assert.deepEqual(why(off, ['nobody', other.id, 1]), ['no-such-team']);
+  assert.deepEqual(why(off, [team.id, 'nobody', 1]), ['no-such-partner']);
+  for (const seasons of [0, 4, 1.5]) assert.deepEqual(why(off, [team.id, other.id, seasons]), ['bad-contract']);
+  assert.deepEqual(why(off, [team.id, other.id, 1], [team.id, other.id, 2]), ['already-decided']);
+  assert.deepEqual(why(until('retain', off), [team.id, other.id, 1]), ['wrong-phase']);
+});
+
+test('poor teams lean to money, title contenders to pace, and unlucky teams to reliability', () => {
+  const share = { poor: 0, champion: 0, unlucky: 0 };
+  const runs = 40;
+  for (let seed = 0; seed < runs; seed++) {
+    const state = ended(100 + seed);
+    const known = new Map(state.drivers.map((d) => [d.id, d]));
+    for (const p of state.oilPartners) p.cash = 3;
+    for (const t of state.teams) Object.assign(t, { money: 50, manufacturerUntil: 9 });
+    const table = state.standings[0]!;
+    const team = (id: string) => state.teams.find((t) => t.id === id)!;
+    const [champion, poor, unlucky] = [team(table[0]!), team(table[7]!), team(table.at(-1)!)];
+    champion.money = 500;
+    poor.money = 0;
+    // The best car and the best drivers, and still last.
+    unlucky.money = 60;
+    for (const m of state.manufacturers) m.carLevel = m.id === unlucky.manufacturer ? 100 : 50;
+    for (const s of unlucky.seats) if (known.has(s.driver!)) known.get(s.driver!)!.overall = 100;
+    for (const t of [champion, poor, unlucky]) t.oil.until = state.season;
+    const next = stepOffSeason(until('partners', startOffSeason(state, DEFAULT_MARKET)), [], DEFAULT_MARKET).state;
+    const type = (id: string) => next.oilPartners.find((p) => p.id === next.teams.find((t) => t.id === id)!.oil.partner)!.type;
+    if (type(poor.id) === 'budget') share.poor++;
+    if (type(champion.id) === 'power') share.champion++;
+    if (['endurance', 'efficiency-endurance'].includes(type(unlucky.id))) share.unlucky++;
+  }
+  for (const [who, n] of Object.entries(share)) assert.ok(n > runs / 2, `${who}: ${n} of ${runs}`);
+});
+
+test("partners and tyres that don't suit a series are refused", () => {
+  const state = ended(14);
+  assert.deepEqual(partnerProblems(state, DEFAULT_MARKET), []);
+  const only = (...types: OilType[]) => ({ ...state, oilPartners: state.oilPartners.map((p, i) => ({ ...p, type: types[i % types.length]! })) });
+  const equalCars = { ...DEFAULT_MARKET, effects: { pace: false, reliability: true, fuel: false } };
+  assert.deepEqual(partnerProblems(only('endurance', 'budget'), equalCars), []);
+  for (const type of ['power', 'efficiency', 'power-efficiency', 'efficiency-endurance'] as const) assert.equal(partnerProblems(only(type), equalCars).length, state.oilPartners.length, type);
+  assert.match(partnerProblems({ ...state, oilPartners: state.oilPartners.slice(0, 2) }, DEFAULT_MARKET).join(), /15 teams need at least 3 oil partners, not 2/);
+  assert.throws(() => startOffSeason(state, { ...DEFAULT_MARKET, tyres: { rule: 'open', suppliers: ['a', 'b'] } }), /open tyre competition isn't built yet/);
+  const next = finish(startOffSeason(state, { ...DEFAULT_MARKET, tyres: { rule: 'single', supplier: 'other' } }));
+  assert.ok(next.teams.every((t) => t.tyre === 'control'));
 });

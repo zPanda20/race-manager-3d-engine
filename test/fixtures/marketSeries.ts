@@ -1,6 +1,6 @@
 /** Made-up series for the market: who is in them, how a season ends, and players who decide at random. */
 import { createRng, type Rng } from '../../src/math/rng.ts';
-import { DEFAULT_MARKET, type MarketConfig, type MarketDecision, type MarketDriver, type MarketState, type MarketTeam } from '../../src/market.ts';
+import { DEFAULT_MARKET, entryEffects, type MarketConfig, type MarketDecision, type MarketDriver, type MarketState, type MarketTeam, type OilType } from '../../src/market.ts';
 
 export interface SeriesShape {
   name: string;
@@ -13,18 +13,22 @@ export interface SeriesShape {
   factories: number;
   /** 'skill': 1 to 20 made into 0-100. 'rating': 0-100, close together. */
   ratings: 'skill' | 'rating';
+  /** The types of its oil partners, one for each brand. */
+  oil: OilType[];
   config: MarketConfig;
 }
+
+const ALL_TYPES: OilType[] = ['power', 'efficiency', 'endurance', 'power-efficiency', 'efficiency-endurance', 'budget'];
 
 /** Without the car to look at, brand history has to count for more, or teams change too often. */
 const EQUAL_CARS = { ...DEFAULT_MARKET.deals, weights: { car: 0, price: 0.32, support: 0.37, history: 0.31 } };
 
 export const SHAPES: SeriesShape[] = [
   // Parc Fermé: 12 of its 27 teams race, and the other drivers are free agents.
-  { name: 'open-wheel', tables: [12], seats: 2, spare: 38, makers: 5, factories: 3, ratings: 'skill', config: { ...DEFAULT_MARKET, restless: 0.26 } },
+  { name: 'open-wheel', tables: [12], seats: 2, spare: 38, makers: 5, factories: 3, ratings: 'skill', oil: [...ALL_TYPES, ...ALL_TYPES], config: { ...DEFAULT_MARKET, restless: 0.26 } },
   // RallyX: three regions of 24 teams with four cars, all equal.
-  { name: 'rallycross', tables: [24, 24, 24], seats: 4, spare: 44, makers: 12, factories: 6, ratings: 'rating', config: { ...DEFAULT_MARKET, restless: 0.19, deals: EQUAL_CARS, effects: { pace: false, reliability: true } } },
-  { name: 'gt', tables: [15], seats: 2, spare: 10, makers: 6, factories: 4, ratings: 'rating', config: DEFAULT_MARKET },
+  { name: 'rallycross', tables: [24, 24, 24], seats: 4, spare: 44, makers: 12, factories: 6, ratings: 'rating', oil: Array.from({ length: 12 }, (_, i) => (i % 2 ? 'budget' : 'endurance')), config: { ...DEFAULT_MARKET, restless: 0.19, deals: EQUAL_CARS, oil: { maxSeasons: 3, weights: { ...DEFAULT_MARKET.oil.weights, reliability: 0.3 } }, effects: { pace: false, reliability: true, fuel: false } } },
+  { name: 'gt', tables: [15], seats: 2, spare: 10, makers: 6, factories: 4, ratings: 'rating', oil: [...ALL_TYPES, ...ALL_TYPES], config: DEFAULT_MARKET },
 ];
 
 const REGIONS = ['north', 'south', 'east'];
@@ -78,7 +82,7 @@ export class MadeUpSeries {
           manufacturerUntil: 1 + Math.floor(rng() * 3),
           setupKnowledge: 1,
           brandHistory: { [manufacturer]: Math.floor(rng() * 8) },
-          oil: { partner: 'none', until: 99 },
+          oil: { partner: `oil-${1 + Math.floor(rng() * shape.oil.length)}`, until: 1 + Math.floor(rng() * 3) },
           tyre: 'control',
           money: 20 + Math.floor(rng() * 40),
           region: REGIONS[t]!,
@@ -93,6 +97,7 @@ export class MadeUpSeries {
       drivers,
       teams,
       manufacturers: this.makers.map((id) => ({ id, carLevel: 40 + Math.floor(rng() * 61), price: 2 + Math.floor(rng() * 7), support: Math.floor(rng() * 101), customerSlots: slots })),
+      oilPartners: shape.oil.map((type, i) => ({ id: `oil-${i + 1}`, type, cash: 2 + Math.round(rng() * 20) / 10 })),
       contracts: teams.flatMap((team) =>
         team.seats.map((seat) => ({
           driver: seat.driver!,
@@ -117,7 +122,14 @@ export class MadeUpSeries {
     const { rng, shape } = this;
     const drivers = new Map(state.drivers.map((d) => [d.id, d]));
     const cars = new Map(state.manufacturers.map((m) => [m.id, m.carLevel]));
+    // One point of a driver's rating is worth about 0.08% of pace. Carrying fuel costs 1.5% of a race on
+    // average, and a car breaks down in about 1 race in 180.
+    const deals = (t: MarketTeam) => {
+      const { pace, fuelBurn, engineRisk } = entryEffects(state, t.id, shape.config);
+      return (pace - 1 + 0.015 * (1 - fuelBurn)) / 0.0008 - 0.55 * (engineRisk - 1);
+    };
     const score = (t: MarketTeam) =>
+      deals(t) +
       t.seats.reduce((sum, x) => sum + drivers.get(x.driver!)!.overall, 0) / t.seats.length + (shape.config.effects.pace ? 0.5 * cars.get(t.manufacturer)! : 0) + 20 * bell(rng);
     let at = 0;
     state.standings = shape.tables.map((size) => {
@@ -146,6 +158,13 @@ export class MadeUpSeries {
         team: pick(rng, [...state.teams.map((t) => t.id), 'no-team']),
         manufacturer: pick(rng, [...this.makers, 'no-maker']),
         seasons: 1 + Math.floor(rng() * 4),
+      }));
+    if (off.phase === 'partners' && rng() < 0.9)
+      return Array.from({ length: count }, () => ({
+        type: 'partner',
+        team: pick(rng, [...state.teams.map((t) => t.id), 'no-team']),
+        partner: pick(rng, [...state.oilPartners.map((p) => p.id), 'no-oil']),
+        seasons: Math.floor(rng() * 5),
       }));
     return Array.from({ length: count }, (): MarketDecision => {
       const seat = pick(rng, seats);

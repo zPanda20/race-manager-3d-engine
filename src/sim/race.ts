@@ -281,6 +281,8 @@ export class Race<X = any, S = any> {
       for (const name of Object.keys(rules.surfaces)) {
         if (!(own.pace[name] > 0) || !(own.grip[name] > 0)) throw new Error(`setupCar must give a pace and a grip for "${name}"`);
       }
+      const engineRisk = own.engineRisk ?? 1;
+      if (!(engineRisk >= 0 && engineRisk < Infinity)) throw new Error(`setupCar must give an engineRisk of 0 or more, not ${engineRisk}`);
       const car: Car<X> = {
         idx,
         entry,
@@ -332,6 +334,7 @@ export class Race<X = any, S = any> {
         damage: 0,
         puncture: false,
         engine: false,
+        engineRisk,
         unsettleT: 0,
         spinRate: 0,
         vT: 0,
