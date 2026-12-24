@@ -13,6 +13,7 @@ This is the contract games code against. If something isn't described here, it m
 - [Rules plug-ins](#rules-plug-ins)
 - [The TV director](#the-tv-director)
 - [Rendering](#rendering)
+- [The driver market](#the-driver-market)
 - [Determinism](#determinism)
 - [Versions](#versions)
 
@@ -20,7 +21,7 @@ This is the contract games code against. If something isn't described here, it m
 
 ```json
 "dependencies": {
-  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.4.0"
+  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.5.0"
 }
 ```
 
@@ -31,6 +32,7 @@ The tag holds the built JavaScript and its types, so there is nothing to compile
 | `race-manager-3d-engine` | simulation, tracks, commands, timelines | Node 20+ and browsers |
 | `race-manager-3d-engine/director` | camera spots, the AI director, replays | Node 20+ and browsers |
 | `race-manager-3d-engine/rules/rallycross` | RallyX's rules, as a reference plug-in | Node 20+ and browsers |
+| `race-manager-3d-engine/market` | the driver market: off-season, mid-season changes, news | Node 20+ and browsers |
 | `race-manager-3d-engine/render` | cameras, cars, liveries, effects | browsers, with `three` installed |
 
 `three` is an optional peer dependency. Only the client needs it. The package is ESM only.
@@ -449,6 +451,85 @@ export function draw(t: number, dt: number) {
 **Effects.** `effects.dust = '#c77a45'` sets the dust colour and `effects.light` dims smoke at night. `field.wetness` is `'dry'`, `'damp'` or `'wet'`. After a jump in playback call `rig.snap()` and `field.preroll(view, t)`.
 
 `AdaptiveResolution` lowers the resolution on slow machines: call `frame(ms)` once per frame.
+
+## The driver market
+
+`race-manager-3d-engine/market` decides who drives where. It needs nothing else from the engine. Everything goes in and comes out as plain JSON, and nothing you pass in is changed: store the state you get back. The same state, decisions and settings always give the same result. [MARKET.md](MARKET.md) has the reasons behind the rules.
+
+```ts
+import { afterRound, crashesFrom, DEFAULT_MARKET, entryEffects, startOffSeason, stepOffSeason, type MarketConfig, type MarketState } from 'race-manager-3d-engine/market';
+
+const config: MarketConfig = { ...DEFAULT_MARKET, midSeason: { ...DEFAULT_MARKET.midSeason, behind: { min: 0.2, max: 0.4 }, injury: { speed: 17, perRound: 3 } } };
+
+// Before each race, for each car:
+const { pace, engineRisk, fuelBurn } = entryEffects(state, seatId, config);
+
+// After each round:
+const after = afterRound(state, { round, rounds, races }, decisions, config);
+
+// After the last round, with `standings` filled in:
+let off = startOffSeason(after.state, config);
+while (off.offSeason) off = stepOffSeason(off, decisionsForThisStep, config).state;
+```
+
+Every step returns `{ state, news, rejected }`. `rejected` lists the decisions that weren't possible, each with a reason. Whatever players don't decide, the AI does. The market doesn't know who may decide for which team: check that before you pass a decision on.
+
+`marketProblems(state)` and `partnerProblems(state, config)` list what is wrong with a state. Use them on a new game's data.
+
+### Ids and ratings
+
+Drivers, teams, seats, manufacturers and partners are ids. Names, colours and languages stay in the game. A driver's `overall` can be on any scale, because only the order counts.
+
+### Before a race: `entryEffects(state, seatId, config)`
+
+Returns `{ pace, engineRisk, fuelBurn }`, each a multiplier around 1. `pace` stays between 0.995 and 1.003. It covers the oil partner, how well the team knows its car, and a driver who joined during the season and is still adapting (0.3% slower at first, gone after 3 races). What `config.effects` switches off is exactly 1. Pass `engineRisk` on as `CarSetup.engineRisk`; the other two are for the game's rules plug-in.
+
+Whoever races for a seat is `seat.cover ?? seat.driver`.
+
+### After a round: `afterRound(state, report, decisions, config)`
+
+```ts
+{
+  round: 5, rounds: 8,            // from 1
+  races: [{                       // one for each championship that raced
+    results: [{ seat, driver, points, retired: 'not-their-fault' }, ...],   // in finishing order
+    crashes: crashesFrom(events, driverIds),   // the race's events, and driver ids in entry order
+    teamOrders: [{ favoured, over }],          // optional
+  }],
+}
+```
+
+Give each team's round once. A round that can't be right (a driver who doesn't have that seat, a team that has raced this round already) throws.
+
+Drivers move for one of five reasons, and never without one: `results`, `money`, `injury`, `fallout` or `poached`. The move is in `state.moves` with the facts behind it. For the first, second and fourth, a seat goes from `rumour` to `warning` to `final-chance` and only then to a decision. A good result takes it one step back.
+
+| Decision | What it does |
+|---|---|
+| `{ type: 'replace', seat, driver }` | Replace the seat's driver. Only while there is a reason, and only between the first quarter and last eighth of the season. |
+| `{ type: 'approach', seat, driver }` | Ask a driver of another team in the same championship. `replace` can bring them in after the next round. |
+| `{ type: 'answer', driver, seat }` | The driver who has been asked says yes, or no with `seat: null`. No answer is a yes. |
+| `{ type: 'keep', seat }` | This time the driver stays, whatever has happened. |
+| `{ type: 'cover', seat, driver }` | Choose the free agent who stands in for an injured driver. Send it with the round of the crash. |
+
+**Set `config.midSeason.injury` for your own game.** `speed` (m/s) is where a crash rules a driver out, for 1 round and another for every `perRound` more, up to 4. Pick it so that it happens once or twice a season. In December 2026 that was about 30 in Parc Fermé and 17 in RallyX, so the default is 30. Measure again when crashes change.
+
+`config.midSeason.behind` says how far behind a driver has to be. Where all cars are equal and seasons are short, as in RallyX, results say less about a driver: `{ min: 0.2, max: 0.4 }` suits it better than the default.
+
+### The off-season: `startOffSeason` and `stepOffSeason`
+
+Fill in `state.standings` (one list of team ids for each championship, best first) and call `startOffSeason`. Then call `stepOffSeason` until `state.offSeason` is `null`. `state.offSeason.phase` says what is being decided:
+
+| Phase | Decisions |
+|---|---|
+| `manufacturers` | `manufacturer` |
+| `partners` | `partner` |
+| `place`, `retain`, `bid` | `offer`, `no-offer` |
+| `place-answers`, `retain-answers`, `answers` | `answer` |
+| `fill` | none: the last seats are filled |
+
+### News
+
+Each item has an id, season, round (`null` in the off-season), type, the drivers and teams it is about, facts, and an importance from 0 to 100. The game writes the text. For an injury, say only that the driver is ruled out.
 
 ## Determinism
 

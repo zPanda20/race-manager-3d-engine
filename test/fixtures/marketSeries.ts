@@ -1,12 +1,13 @@
 /** Made-up series for the market: who is in them, how a season ends, and players who decide at random. */
 import { createRng, type Rng } from '../../src/math/rng.ts';
-import { DEFAULT_MARKET, entryEffects, type MarketConfig, type MarketDecision, type MarketDriver, type MarketState, type MarketTeam, type OilType } from '../../src/market.ts';
+import { afterRound, DEFAULT_MARKET, entryEffects, type MarketConfig, type MarketDecision, type MarketDriver, type MarketState, type MarketTeam, type OilType, type RaceReport, type RoundReport } from '../../src/market.ts';
 
 export interface SeriesShape {
   name: string;
   /** How many teams each championship has. */
   tables: number[];
   seats: number;
+  rounds: number;
   spare: number;
   /** How many manufacturers there are, and how many of them have a factory team. */
   makers: number;
@@ -25,10 +26,10 @@ const EQUAL_CARS = { ...DEFAULT_MARKET.deals, weights: { car: 0, price: 0.32, su
 
 export const SHAPES: SeriesShape[] = [
   // Parc Fermé: 12 of its 27 teams race, and the other drivers are free agents.
-  { name: 'open-wheel', tables: [12], seats: 2, spare: 38, makers: 5, factories: 3, ratings: 'skill', oil: [...ALL_TYPES, ...ALL_TYPES], config: { ...DEFAULT_MARKET, restless: 0.26 } },
+  { name: 'open-wheel', tables: [12], seats: 2, rounds: 8, spare: 38, makers: 5, factories: 3, ratings: 'skill', oil: [...ALL_TYPES, ...ALL_TYPES], config: { ...DEFAULT_MARKET, restless: 0.26 } },
   // RallyX: three regions of 24 teams with four cars, all equal.
-  { name: 'rallycross', tables: [24, 24, 24], seats: 4, spare: 44, makers: 12, factories: 6, ratings: 'rating', oil: Array.from({ length: 12 }, (_, i) => (i % 2 ? 'budget' : 'endurance')), config: { ...DEFAULT_MARKET, restless: 0.19, deals: EQUAL_CARS, oil: { maxSeasons: 3, weights: { ...DEFAULT_MARKET.oil.weights, reliability: 0.3 } }, effects: { pace: false, reliability: true, fuel: false } } },
-  { name: 'gt', tables: [15], seats: 2, spare: 10, makers: 6, factories: 4, ratings: 'rating', oil: [...ALL_TYPES, ...ALL_TYPES], config: DEFAULT_MARKET },
+  { name: 'rallycross', tables: [24, 24, 24], seats: 4, rounds: 6, spare: 44, makers: 12, factories: 6, ratings: 'rating', oil: Array.from({ length: 12 }, (_, i) => (i % 2 ? 'budget' : 'endurance')), config: { ...DEFAULT_MARKET, restless: 0.195, midSeason: { ...DEFAULT_MARKET.midSeason, behind: { min: 0.2, max: 0.4 }, injury: { speed: 17, perRound: 3 } }, deals: EQUAL_CARS, oil: { maxSeasons: 3, weights: { ...DEFAULT_MARKET.oil.weights, reliability: 0.3 } }, effects: { pace: false, reliability: true, fuel: false } } },
+  { name: 'gt', tables: [15], seats: 2, rounds: 16, spare: 10, makers: 6, factories: 4, ratings: 'rating', oil: [...ALL_TYPES, ...ALL_TYPES], config: DEFAULT_MARKET },
 ];
 
 const REGIONS = ['north', 'south', 'east'];
@@ -49,12 +50,20 @@ function makeDriver(id: string, rng: Rng, shape: SeriesShape, makers: string[], 
   };
 }
 
+/** 0 to 1 from a name. */
+function namedForm(name: string): number {
+  let h = 2166136261;
+  for (const c of name) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return createRng(h >>> 0)();
+}
+
 export class MadeUpSeries {
   state: MarketState;
   readonly shape: SeriesShape;
   private readonly rng: Rng;
   private readonly makers: string[];
   private born = 0;
+  private readonly points = new Map<string, number>();
 
   constructor(shape: SeriesShape, seed: number) {
     this.shape = shape;
@@ -106,6 +115,7 @@ export class MadeUpSeries {
         })),
       ),
       standings: [],
+      inSeason: null,
       offSeason: null,
       moves: [],
     };
@@ -115,27 +125,59 @@ export class MadeUpSeries {
     return makeDriver(`driver-${++this.born}`, this.rng, this.shape, this.makers, age);
   }
 
-  /** Race the season: results from driver and car, with luck. Then the oldest retire and rookies come in. */
-  finishSeason(): void {
+  /** One round: results from driver, car and deals, with luck, and now and then a crash. */
+  race(round: number): RoundReport {
+    const { state, shape, rng } = this;
+    const drivers = new Map(state.drivers.map((d) => [d.id, d]));
+    const cars = new Map(state.manufacturers.map((m) => [m.id, m.carLevel]));
+    const { speed: limit } = shape.config.midSeason.injury;
+    let at = 0;
+    const races = shape.tables.map((size): RaceReport => {
+      const teams = state.teams.slice(at, (at += size));
+      const field = teams.flatMap((t) =>
+        t.seats.map((x) => {
+          const driver = x.cover ?? x.driver!;
+          // One point of a driver's rating is worth about 0.08% of pace. Carrying fuel costs 1.5% of a race on average.
+          const { pace, fuelBurn, engineRisk } = entryEffects(state, x.id, shape.config);
+          const deals = (pace - 1 + 0.015 * (1 - fuelBurn)) / 0.0008;
+          // Some seasons just don't work out.
+          const form = 16 * (namedForm(`${driver}/${state.season}`) - 0.5);
+          const retired = rng() < 0.0055 * engineRisk + 0.03 ? ('not-their-fault' as const) : rng() < 0.03 ? ('own-fault' as const) : undefined;
+          const score = drivers.get(driver)!.overall + (shape.config.effects.pace ? 0.5 * cars.get(t.manufacturer)! : 0) + deals + form + 40 * bell(rng) - (retired ? 1000 : 0);
+          return { seat: x.id, driver, retired, score };
+        }),
+      );
+      field.sort((a, b) => b.score - a.score);
+      const paid = Math.round(field.length * 0.42);
+      const results = field.map(({ seat, driver, retired }, i) => ({ seat, driver, points: retired ? 0 : Math.max(0, paid - i), ...(retired && { retired }) }));
+      for (const r of results) this.points.set(r.seat, (this.points.get(r.seat) ?? 0) + r.points);
+      // Light touches all the time, and about one and a half crashes in a season that put somebody out.
+      const crashes: RaceReport['crashes'] = [];
+      for (let i = 0; i < 3; i++) crashes.push({ drivers: [pick(rng, field).driver], speed: rng() * limit * 0.99 });
+      if (rng() < 1.5 / shape.rounds) crashes.push({ drivers: [pick(rng, field).driver], speed: limit + rng() * 14 });
+      const teamOrders: NonNullable<RaceReport['teamOrders']> = [];
+      for (const t of teams) {
+        const [a, b] = t.seats.map((x) => x.cover ?? x.driver!) as [string, string];
+        if (rng() < 0.03) crashes.push({ drivers: [a, b], speed: 2 + rng() * 6 });
+        if (rng() < 0.01) teamOrders.push({ favoured: a, over: b });
+      }
+      return { results, crashes, teamOrders };
+    });
+    return { round, rounds: shape.rounds, races };
+  }
+
+  /** Play every round, then close the season: the oldest retire and rookies come in. */
+  finishSeason(after = (state: MarketState, report: RoundReport) => afterRound(state, report, [], this.shape.config).state): void {
+    for (let round = 1; round <= this.shape.rounds; round++) this.state = after(this.state, this.race(round));
     // A state is never changed once it has been handed out.
     const state = (this.state = JSON.parse(JSON.stringify(this.state)) as MarketState);
     const { rng, shape } = this;
-    const drivers = new Map(state.drivers.map((d) => [d.id, d]));
-    const cars = new Map(state.manufacturers.map((m) => [m.id, m.carLevel]));
-    // One point of a driver's rating is worth about 0.08% of pace. Carrying fuel costs 1.5% of a race on
-    // average, and a car breaks down in about 1 race in 180.
-    const deals = (t: MarketTeam) => {
-      const { pace, fuelBurn, engineRisk } = entryEffects(state, t.id, shape.config);
-      return (pace - 1 + 0.015 * (1 - fuelBurn)) / 0.0008 - 0.55 * (engineRisk - 1);
-    };
-    const score = (t: MarketTeam) =>
-      deals(t) +
-      t.seats.reduce((sum, x) => sum + drivers.get(x.driver!)!.overall, 0) / t.seats.length + (shape.config.effects.pace ? 0.5 * cars.get(t.manufacturer)! : 0) + 20 * bell(rng);
     let at = 0;
     state.standings = shape.tables.map((size) => {
-      const table = state.teams.slice(at, (at += size)).map((t) => ({ id: t.id, score: score(t) }));
-      return table.sort((a, b) => b.score - a.score).map((t) => t.id);
+      const table = state.teams.slice(at, (at += size)).map((t) => ({ id: t.id, points: t.seats.reduce((sum, x) => sum + (this.points.get(x.id) ?? 0), 0) }));
+      return table.sort((x, y) => y.points - x.points || (x.id < y.id ? -1 : 1)).map((t) => t.id);
     });
+    this.points.clear();
     for (const d of state.drivers) {
       const drift = d.age < 25 ? 2 : d.age > 34 ? -3 : 0;
       d.overall = Math.max(0, Math.min(100, d.overall + drift + Math.round((rng() - 0.5) * 6)));
@@ -144,6 +186,24 @@ export class MadeUpSeries {
     const before = state.drivers.length;
     state.drivers = state.drivers.filter((d) => d.age < 36 || rng() > (d.age - 35) * 0.15);
     while (state.drivers.length < before) state.drivers.push(this.newDriver(18 + Math.floor(rng() * 4)));
+  }
+
+  /** What players might send after a round. */
+  randomRoundDecisions(report: RoundReport, count: number): MarketDecision[] {
+    const { rng, state } = this;
+    const seats = [...Object.keys(state.inSeason?.pressure ?? {}), ...Object.keys(state.inSeason?.pressure ?? {}), ...state.teams.flatMap((t) => t.seats.map((x) => x.id)), 'nowhere/1'];
+    const drivers = [...state.drivers.map((d) => d.id), 'nobody'];
+    const asked = Object.values(state.inSeason?.approaches ?? {});
+    return Array.from({ length: count }, (): MarketDecision => {
+      const seat = pick(rng, seats);
+      const driver = pick(rng, drivers);
+      const what = rng();
+      if (what < 0.35) return { type: 'replace', seat, driver };
+      if (what < 0.55) return { type: 'approach', seat, driver };
+      if (what < 0.7) return { type: 'keep', seat };
+      if (what < 0.85) return { type: 'cover', seat: pick(rng, report.races).results.at(-1)!.seat, driver };
+      return { type: 'answer', driver: asked.length ? pick(rng, asked) : driver, seat: rng() < 0.7 ? null : seat };
+    });
   }
 
   /** What players might send: some of it sensible, some of it impossible. */

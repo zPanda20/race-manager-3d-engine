@@ -1,10 +1,12 @@
 /** From the end of one season to the start of the next. */
 import { marketProblems } from './check.ts';
 import { agreeDeals, choiceProblem } from './manufacturers.ts';
+import { newInSeason } from './midSeason.ts';
 import { bestPartner, oilCash, partnerProblem, partnerProblems, withoutOil } from './partners.ts';
 import { namedRandom } from './random.ts';
+import { View } from './taste.ts';
 import type { Contract, ContractStatus, MarketConfig, MarketDecision, MarketNews, MarketState, MarketTeam, MoveReason, NewsType, Offer, OffSeason, RejectedDecision, RejectReason, Seat } from './types.ts';
-import { leastScore, offerScore, usualSalary, View } from './value.ts';
+import { leastScore, offerScore, usualSalary } from './value.ts';
 
 export interface OffSeasonStep {
   state: MarketState;
@@ -31,6 +33,7 @@ export function startOffSeason(state: MarketState, config: MarketConfig): Market
   const listed = state.standings.flat();
   if (listed.length !== state.teams.length || state.teams.some((t) => !listed.includes(t.id))) throw new Error('state.standings must have every team exactly once.');
   const s = copyOf(state);
+  s.inSeason = null;
   const alive = new Set(s.drivers.map((d) => d.id));
   // A driver the game took off the list has retired, and may still have a seat.
   const problems = marketProblems({ ...s, drivers: [...s.drivers, ...retiredFrom(s, alive).map((id) => ({ ...s.drivers[0]!, id }))] });
@@ -316,7 +319,7 @@ class Step {
     const { phase } = this.s.offSeason;
     const decided = new Set<string>();
     for (const d of decisions) {
-      if (d.type === 'answer' || d.type === 'manufacturer' || d.type === 'partner') {
+      if (d.type !== 'offer' && d.type !== 'no-offer') {
         this.reject(d, 'wrong-phase');
         continue;
       }
@@ -548,6 +551,7 @@ class Step {
       for (const id of this.mates(team)) team.money = cents(team.money - this.pays(team, id) + this.view.drivers.get(id)!.backing);
     }
     s.season++;
+    s.inSeason = newInSeason(s.standings);
     s.standings = [];
     (s as MarketState).offSeason = null;
   }

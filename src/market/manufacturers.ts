@@ -1,7 +1,8 @@
 /** Which manufacturer each customer team races with. Factory teams never change. */
 import { namedRandom } from './random.ts';
-import type { MarketConfig, MarketDecision, MarketState, MarketTeam, RejectReason } from './types.ts';
-import { makerScore, type View } from './value.ts';
+import type { View } from './taste.ts';
+import type { Manufacturer, MarketConfig, MarketDecision, MarketState, MarketTeam, RejectReason } from './types.ts';
+import { clamp } from './value.ts';
 
 type Choice = Extract<MarketDecision, { type: 'manufacturer' }>;
 
@@ -65,4 +66,20 @@ export function agreeDeals(s: MarketState, view: View, choices: ReadonlyMap<stri
       }),
     )
     .sort((a, b) => (a.team.id < b.team.id ? -1 : 1));
+}
+
+/** Seasons together after which brand history counts in full. */
+const LONG_HISTORY = 5;
+
+/** How much a customer team likes a manufacturer, about 0 to 1. */
+export function makerScore(view: View, team: MarketTeam, maker: Manufacturer): number {
+  const { effects, deals } = view.config;
+  const w = deals.weights;
+  const car = effects.pace ? w.car : 0;
+  // Money matters most to those who have the least.
+  const price = w.price * (1.5 - view.wealthPlace(team.id));
+  const score = car * (maker.carLevel / 100) + price * (view.dearest > 0 ? 1 - maker.price / view.dearest : 1) + w.support * (maker.support / 100) + w.history * clamp((team.brandHistory[maker.id] ?? 0) / LONG_HISTORY);
+  // Out of reach: only when nobody else has a place.
+  const tooDear = maker.price > team.money && maker.id !== team.manufacturer ? 1 : 0;
+  return score / (car + w.price + w.support + w.history) + 0.05 * view.taste(team.id, maker.id, 'manufacturers') - tooDear;
 }
