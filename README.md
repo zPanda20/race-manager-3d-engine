@@ -13,6 +13,8 @@ Extracted and generalised from RallyX Manager (copied, never moved):
 - the AI TV director, replays and camera rig
 - the car loader, livery projection, number plates and effects
 
+New here, and not released yet: the **driver market** in `src/market/`, with contracts and free agency in the off-season. [docs/MARKET.md](docs/MARKET.md) is its spec. It will become `race-manager-3d-engine/market` in v0.5.0.
+
 Game rules are **plug-ins**:
 - `rules/rallycross`: RallyX's joker lap, mixed surfaces and jumps. The tests check that it gives RallyX's own races, bit for bit.
 - Parc Fermé's open-wheel rules live in its own repository. `test/fixtures/pitRules.ts` is a small version with pit stops, tyres, modes and a safety car.
@@ -30,6 +32,7 @@ Game rules are **plug-ins**:
 ```
 npm ci
 npm test
+npm run market-check   # 200 made-up series of 20 seasons, in a minute or two
 npm run demo        # a live race that takes orders; add ?race=rallycross for RallyX's rules
 ```
 

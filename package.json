@@ -41,6 +41,7 @@
     "build": "npm run clean && tsc -p tsconfig.core.json && tsc -p tsconfig.render.json",
     "typecheck": "tsc -p tsconfig.test.json",
     "test": "node --import tsx --test \"test/*.test.ts\"",
+    "market-check": "node --import tsx scripts/market-check.ts",
     "demo": "vite demo",
     "build:demo": "vite build demo"
   },
