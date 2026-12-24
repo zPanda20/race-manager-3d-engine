@@ -1,0 +1,72 @@
+/**
+ * npm run market-check [series] [seasons]
+ *
+ * Plays 200 made-up series of 20 seasons, checks what must always hold and compares how the market
+ * behaves with the targets in docs/MARKET.md. Half of the series have players who decide at random.
+ */
+import { fork } from 'node:child_process';
+import { availableParallelism } from 'node:os';
+import { add, auditSeries, noCounts, type Counts } from '../test/fixtures/marketAudit.ts';
+import { SHAPES } from '../test/fixtures/marketSeries.ts';
+
+const [series = 200, seasons = 20, part, parts = 1] = process.argv.slice(2).map(Number);
+const pct = (a: number, b: number) => `${((100 * a) / Math.max(1, b)).toFixed(1)}%`;
+const row = (cells: string[]) => console.log(cells.map((c, i) => (i ? c.padStart(13) : c.padEnd(22))).join(''));
+/** Drivers changing team in an off-season. */
+const TARGET = [0.2, 0.35] as const;
+
+/** Play every series whose number belongs to this part. */
+function play(own: number): [string, Counts][] {
+  const totals = new Map<string, Counts>();
+  for (let i = 0; i < series; i++) {
+    const eight = Math.floor(i / 8);
+    if ((i + eight) % parts !== own) continue;
+    // One in eight is rallycross: it has nine times the drivers of the others and takes that much longer.
+    const shape = SHAPES[i % 8 === 0 ? 1 : i % 2 === 0 ? 0 : 2]!;
+    const players = eight % 2 === 1;
+    const key = `${shape.name}${players ? ' + players' : ''}`;
+    if (!totals.has(key)) totals.set(key, noCounts());
+    add(totals.get(key)!, auditSeries(shape, 1000 + i, seasons, players));
+  }
+  return [...totals];
+}
+
+/** The same script again, in a process of its own. Fails if that one does. */
+const inProcess = (own: number, of: number) =>
+  new Promise<[string, Counts][]>((resolve, reject) => {
+    let result: [string, Counts][] | undefined;
+    fork(import.meta.filename, [series, seasons, own, of].map(String))
+      .on('message', (m) => (result = m as [string, Counts][]))
+      .on('error', reject)
+      .on('exit', (code) => (code === 0 && result ? resolve(result) : reject(new Error(`Part ${own + 1} of ${of} failed.`))));
+  });
+
+if (part !== undefined) {
+  process.send?.(play(part));
+  process.disconnect?.();
+} else await report();
+
+async function report(): Promise<void> {
+  const started = Date.now();
+  const processes = Math.max(1, Math.min(4, availableParallelism() - 1));
+  const totals = new Map<string, Counts>();
+  for (const list of await Promise.all(Array.from({ length: processes }, (_, i) => inProcess(i, processes))))
+    for (const [key, c] of list) {
+      if (!totals.has(key)) totals.set(key, noCounts());
+      add(totals.get(key)!, c);
+    }
+
+  row(['', 'off-seasons', 'changed team', 'lost seat', 'seats open', 'filled last', 'teams broke']);
+  let missed = 0;
+  for (const [name, c] of totals) {
+    const share = c.changedTeam / c.drivers;
+    const ok = share >= TARGET[0] && share <= TARGET[1];
+    // Players who decide at random don't say anything about the tuning.
+    if (!ok && !name.endsWith('players')) missed++;
+    row([name, `${c.offSeasons}`, pct(c.changedTeam, c.drivers), pct(c.lostSeat, c.drivers), `${(c.open / c.offSeasons).toFixed(1)}`, pct(c.filled, c.open), pct(c.broke, c.teams)]);
+    if (c.rejected + c.accepted) console.log(`  decisions: ${c.accepted} counted, ${c.rejected} turned down`);
+  }
+  console.log(`\nEverything that must hold does, in ${series} series of ${seasons} seasons (${((Date.now() - started) / 1000).toFixed(0)} s).`);
+  console.log(`Target: ${TARGET[0] * 100} to ${TARGET[1] * 100}% of drivers change team. ${missed ? `${missed} kind(s) of series miss it.` : 'Every kind of series is inside it.'} Series with players don't count for this: they decide at random.`);
+  if (missed) process.exitCode = 1;
+}

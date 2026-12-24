@@ -1,0 +1,39 @@
+/** What must always hold for a market. */
+import type { MarketState } from './types.ts';
+
+/** Everything that is wrong with a market while a season is on. An empty list: nothing. */
+export function marketProblems(state: MarketState): string[] {
+  const out: string[] = [];
+  const once = (what: string, ids: string[]) => {
+    if (new Set(ids).size !== ids.length) out.push(`two ${what} have the same id`);
+  };
+  const seats = state.teams.flatMap((t) => t.seats);
+  once('drivers', state.drivers.map((d) => d.id));
+  once('teams', state.teams.map((t) => t.id));
+  once('seats', seats.map((s) => s.id));
+
+  const known = new Set(state.drivers.map((d) => d.id));
+  const makers = new Set(state.manufacturers.map((m) => m.id));
+  const contracts = new Map(state.contracts.map((c) => [c.driver, c]));
+  if (contracts.size !== state.contracts.length) out.push('a driver has two contracts');
+  const racing = new Set<string>();
+  for (const team of state.teams) {
+    if (!makers.has(team.manufacturer)) out.push(`${team.id}: unknown manufacturer "${team.manufacturer}"`);
+    const leads = team.seats.filter((s) => s.driver && contracts.get(s.driver)?.status === 'lead');
+    if (leads.length > 1) out.push(`${team.id} has two lead drivers`);
+    for (const { id, driver } of team.seats) {
+      if (driver === null) {
+        out.push(`${id} has no driver`);
+        continue;
+      }
+      if (racing.has(driver)) out.push(`${driver} has two seats`);
+      racing.add(driver);
+      if (!known.has(driver)) out.push(`${id}: unknown driver "${driver}"`);
+      const contract = contracts.get(driver);
+      if (!contract) out.push(`${driver} races without a contract`);
+      else if ((contract.holder.type === 'team' ? contract.holder.id : contract.placedAt) !== team.id) out.push(`${driver} races for ${team.id} on another team's contract`);
+      else if (contract.from > state.season || contract.until < state.season) out.push(`${driver}'s contract isn't for season ${state.season}`);
+    }
+  }
+  return out;
+}
