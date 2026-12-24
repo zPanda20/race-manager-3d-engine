@@ -13,7 +13,7 @@ Extracted and generalised from RallyX Manager (copied, never moved):
 - the AI TV director, replays and camera rig
 - the car loader, livery projection, number plates and effects
 
-New here, and not released yet: the **driver market** in `src/market/`, with manufacturers, factory drivers, oil partners, contracts and free agency in the off-season. [docs/MARKET.md](docs/MARKET.md) is its spec. It will become `race-manager-3d-engine/market` in v0.5.0.
+New here: the **driver market**, `race-manager-3d-engine/market`. In the off-season: manufacturers, factory drivers, oil partners, contracts and free agency. During a season: injuries, pressure and the rare change of driver. [docs/MARKET.md](docs/MARKET.md) is its spec and [docs/API.md](docs/API.md#the-driver-market) says how to use it.
 
 Game rules are **plug-ins**:
 - `rules/rallycross`: RallyX's joker lap, mixed surfaces and jumps. The tests check that it gives RallyX's own races, bit for bit.
@@ -22,7 +22,7 @@ Game rules are **plug-ins**:
 ## Using it
 
 ```json
-"race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.4.0"
+"race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.5.0"
 ```
 
 **[docs/API.md](docs/API.md) is the contract games code against.** It runs in Node (game servers) and in the browser.

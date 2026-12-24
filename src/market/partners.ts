@@ -1,6 +1,7 @@
 /** Oil partners: what each type does, what it pays, and which one a team wants. */
+import type { View } from './taste.ts';
 import type { MarketConfig, MarketDecision, MarketState, MarketTeam, OilPartner, OilType, RejectReason } from './types.ts';
-import { clamp, type View } from './value.ts';
+import { clamp } from './value.ts';
 
 interface OilEffect {
   /** Multiplies pace, fuel use and the chance of an engine failure. */

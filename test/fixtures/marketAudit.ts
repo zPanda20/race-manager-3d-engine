@@ -1,5 +1,5 @@
 /** Plays made-up series and checks everything that must always hold. Used by the tests and by market-check. */
-import { entryEffects, marketProblems, OIL_TYPES, partnerProblems, startOffSeason, stepOffSeason, type MarketState, type OffSeasonPhase, type OilType } from '../../src/market.ts';
+import { afterRound, entryEffects, marketProblems, OIL_TYPES, partnerProblems, startOffSeason, stepOffSeason, type MarketState, type OffSeasonPhase, type OilType, type RoundReport } from '../../src/market.ts';
 import { MadeUpSeries, type SeriesShape } from './marketSeries.ts';
 
 export interface Counts {
@@ -24,6 +24,17 @@ export interface Counts {
   placed: number;
   recalled: number;
   rescued: number;
+  /** Cars, changes of driver during a season without injuries, by reason, and injuries. */
+  cars: number;
+  changes: number;
+  results: number;
+  money: number;
+  fallout: number;
+  poached: number;
+  injuries: number;
+  /** Seats that got a warning, and those that were lost after one. */
+  warned: number;
+  lost: number;
   /** Titles won, and seasons raced, by teams with each type of oil partner. */
   titles: Record<OilType, number>;
   raced: Record<OilType, number>;
@@ -31,7 +42,7 @@ export interface Counts {
 
 const noTypes = () => Object.fromEntries(Object.keys(OIL_TYPES).map((type) => [type, 0])) as Record<OilType, number>;
 
-export const noCounts = (): Counts => ({ offSeasons: 0, drivers: 0, changedTeam: 0, lostSeat: 0, open: 0, filled: 0, accepted: 0, rejected: 0, teams: 0, broke: 0, customers: 0, deals: 0, swaps: 0, placed: 0, recalled: 0, rescued: 0, titles: noTypes(), raced: noTypes() });
+export const noCounts = (): Counts => ({ offSeasons: 0, drivers: 0, changedTeam: 0, lostSeat: 0, open: 0, filled: 0, accepted: 0, rejected: 0, teams: 0, broke: 0, customers: 0, deals: 0, swaps: 0, placed: 0, recalled: 0, rescued: 0, cars: 0, changes: 0, results: 0, money: 0, fallout: 0, poached: 0, injuries: 0, warned: 0, lost: 0, titles: noTypes(), raced: noTypes() });
 
 export function add(to: Counts, more: Counts): void {
   for (const [key, value] of Object.entries(more)) {
@@ -61,6 +72,138 @@ function freeze<T>(value: T): T {
 
 const seatsOf = (s: MarketState) => new Map(s.teams.flatMap((t) => t.seats.flatMap((x) => (x.driver ? [[x.driver, t.id] as const] : []))));
 
+/** Plays a season's rounds and checks what the market made of each against what really happened. */
+class SeasonAudit {
+  /** What every driver has done since they joined their team, or since the season began. */
+  private readonly history = new Map<string, { round: number; position: number; points: number; judged: boolean }[]>();
+  private readonly said = new Map<string, number>();
+  private readonly warned = new Set<string>();
+  private readonly out = new Map<string, number>();
+  private readonly hired = new Set<string>();
+  private readonly shape: SeriesShape;
+  private readonly players: boolean;
+  private readonly series: MadeUpSeries;
+  private readonly counts: Counts;
+  private readonly fail: (what: string) => never;
+
+  constructor(shape: SeriesShape, players: boolean, series: MadeUpSeries, counts: Counts, fail: (what: string) => never) {
+    this.shape = shape;
+    this.players = players;
+    this.series = series;
+    this.counts = counts;
+    this.fail = fail;
+  }
+
+  round(before: MarketState, report: RoundReport): MarketState {
+    const { fail, shape, counts, history } = this;
+    const { config } = shape;
+    const { round, rounds } = report;
+    freeze(before);
+    freeze(report);
+    const same = (a: unknown, b: unknown, what: string) => JSON.stringify(a) === JSON.stringify(b) || fail(what);
+    const decisions = this.players ? this.series.randomRoundDecisions(report, 4) : [];
+    const step = freeze(afterRound(before, report, decisions, config));
+    const recent = (s: MarketState) => ({ ...s, moves: s.moves.slice(before.moves.length) });
+    const again = afterRound(before, report, decisions, config);
+    same({ ...again, state: recent(again.state) }, { ...step, state: recent(step.state) }, 'the same round gave two results');
+    const s = step.state;
+    if (step.rejected.length > decisions.length || new Set(step.rejected.map((r) => r.decision)).size !== step.rejected.length) fail('a decision was turned down twice');
+    counts.rejected += step.rejected.length;
+    counts.accepted += decisions.length - step.rejected.length;
+    const problems = marketProblems(s);
+    if (problems.length) fail(`round ${round}: ${problems.join('; ')}`);
+    // They are frozen, so the same objects can't have changed.
+    if (before.moves.some((m, i) => s.moves[i] !== m)) same(s.moves.slice(0, before.moves.length), before.moves, 'an old move was changed');
+    same(s.teams.map((t) => [t.manufacturer, t.oil, t.kind, t.seats.map((x) => x.id)]), before.teams.map((t) => [t.manufacturer, t.oil, t.kind, t.seats.map((x) => x.id)]), 'something changed that only an off-season can change');
+    if (new Set(step.news.map((n) => n.id)).size !== step.news.length) fail(`round ${round}: two news items have the same id`);
+    for (const n of step.news) if (n.importance < 0 || n.importance > 100 || n.round !== round || n.season !== s.season) fail(`wrong news ${JSON.stringify(n)}`);
+
+    const speeds = new Map<string, number>();
+    const seatOf = new Map<string, string>();
+    for (const race of report.races) {
+      for (const c of race.crashes) for (const d of c.drivers) speeds.set(d, Math.max(speeds.get(d) ?? 0, c.speed));
+      race.results.forEach((r, i) => {
+        seatOf.set(r.driver, r.seat);
+        const team = r.seat.split('/')[0];
+        const judged = r.retired !== 'not-their-fault' && race.results.some((x) => x !== r && x.seat.split('/')[0] === team && x.retired !== 'not-their-fault');
+        history.set(r.driver, [...(history.get(r.driver) ?? []), { round, position: i + 1, points: r.points, judged }]);
+      });
+    }
+
+    // Where every seat stands, from the moves alone.
+    const racing = new Map(before.teams.flatMap((t) => t.seats.map((x) => [x.id, x.cover ?? x.driver!] as const)));
+    const teamNow = new Map([...racing].map(([seat, driver]) => [driver, seat.split('/')[0]!]));
+    const table = (team: string) => team.split('-')[1];
+    const moves = s.moves.slice(before.moves.length);
+    const judged = rounds >= 12 ? 5 : 3;
+    for (const m of moves) {
+      if (m.round !== round || m.season !== s.season) fail('a move has the wrong round');
+      if (!['results', 'money', 'injury', 'fallout', 'poached'].includes(m.reason)) fail(`${m.driver} moved because of "${m.reason}"`);
+      // The driver who was out injured isn't racing, and can still lose the seat.
+      if (m.from && teamNow.get(m.driver) !== m.from && before.teams.every((t) => t.id !== m.from || t.seats.every((x) => x.driver !== m.driver))) fail(`${m.driver} left ${m.from}, where they weren't`);
+      if (m.from && m.to && table(m.from) !== table(m.to)) fail(`${m.driver} changed championship during a season`);
+      if (m.reason === 'injury') {
+        if (m.to && m.facts.replaces) {
+          const speed = speeds.get(String(m.facts.replaces)) ?? 0;
+          const { injury } = config.midSeason;
+          const misses = Math.min(4, 1 + Math.floor((speed - injury.speed) / injury.perRound));
+          if (speed < injury.speed || m.facts.rounds !== Math.min(misses, rounds - round)) fail(`${m.facts.replaces} is out for ${m.facts.rounds} rounds after a crash at ${speed}`);
+          this.out.set(String(m.facts.replaces), round + misses);
+          counts.injuries++;
+        }
+        if (m.facts.returned && round < rounds && this.out.get(String(m.facts.returned))! > round) fail(`${m.facts.returned} came back too soon`);
+      } else {
+        if (rounds < 5 || round < Math.ceil(rounds / 4) || round + 1 > rounds - Math.ceil(rounds / 8)) fail(`a change after round ${round} of ${rounds}`);
+        if (m.to) {
+          counts.changes++;
+          counts[m.reason as 'results']++;
+          this.hired.add(m.driver);
+        }
+        if (m.to === null && m.facts.races !== undefined && m.facts.coverRaces === undefined) {
+          const rows = history.get(m.driver)!.filter((h) => h.round > round - judged && h.judged);
+          const facts = { races: rows.length, points: rows.reduce((sum, h) => sum + h.points, 0), position: Math.round((10 * rows.reduce((sum, h) => sum + h.position, 0)) / rows.length) / 10 };
+          for (const [key, value] of Object.entries(facts)) if (m.facts[key] !== value) fail(`${m.driver} was replaced for ${key} ${m.facts[key]}, and it was ${value}`);
+        }
+        if (m.to === null && m.reason === 'money' && !(before.teams.find((t) => t.id === m.from)!.money < 0 || s.drivers.find((d) => d.id === m.driver)!.backing === 0)) fail(`${m.driver} lost a seat over money that was there`);
+        if (m.to === null && m.facts.crashes !== undefined && Number(m.facts.crashes) < 2) fail('not enough crashes between teammates');
+        // Without players nobody goes without being warned in an earlier round, or is taken without a rumour.
+        if (!this.players && m.to === null && m.facts.coverRaces === undefined && !((this.said.get(`final-chance ${m.driver}`) ?? 99) < round)) fail(`${m.driver} had no warning`);
+        if (m.reason === 'poached' && m.from && !((this.said.get(`poached ${m.driver}`) ?? 99) < round)) fail(`${m.driver} was poached without a rumour`);
+      }
+      // Whoever is out injured keeps the seat. Only the stand-in comes and goes.
+      if (m.reason === 'injury' && m.facts.replaces) teamNow.delete(String(m.facts.replaces));
+      if (m.facts.returned) teamNow.set(String(m.facts.returned), m.from!);
+      if (m.to) teamNow.set(m.driver, m.to);
+      else teamNow.delete(m.driver);
+      if (m.to && m.from !== m.to) history.set(m.driver, []);
+    }
+    for (const t of s.teams) for (const x of t.seats) if (teamNow.get(x.cover ?? x.driver!) !== t.id) fail(`${x.id} has ${x.cover ?? x.driver}, and the moves don't say so`);
+    let at = 0;
+    for (const size of shape.tables) {
+      const ids = new Set(s.teams.slice(at, (at += size)).map((t) => t.id));
+      const changed = s.moves.filter((m) => m.season === s.season && m.round !== null && m.reason !== 'injury' && m.to && ids.has(m.to)).length;
+      if (changed > Math.ceil((size * shape.seats) / 10)) fail(`${changed} changes in one championship`);
+    }
+
+    for (const n of step.news) {
+      const key = `${n.type === 'rumour' && n.facts.reason === 'poached' ? 'poached' : n.type} ${n.drivers[0]}`;
+      this.said.set(key, Math.min(round, this.said.get(key) ?? 99));
+      const seat = `${n.drivers[0]} at ${n.teams[0]}`;
+      if ((n.type === 'warning' || n.type === 'final-chance') && !this.warned.has(seat)) {
+        this.warned.add(seat);
+        counts.warned++;
+      }
+      if (n.type === 'sacked' && this.warned.has(seat)) counts.lost++;
+    }
+    for (const t of s.teams)
+      for (const x of t.seats) {
+        const { pace } = entryEffects(s, x.id, config);
+        if (pace < 0.995 || pace > 1.003 || (!config.effects.pace && pace !== 1)) fail(`${x.id} has pace ${pace}`);
+      }
+    return s;
+  }
+}
+
 /** Returns what happened. Throws at the first thing that is wrong. */
 export function auditSeries(shape: SeriesShape, seed: number, seasons: number, players: boolean): Counts {
   const series = new MadeUpSeries(shape, seed);
@@ -74,7 +217,9 @@ export function auditSeries(shape: SeriesShape, seed: number, seasons: number, p
   if (start.length) fail(start.join('; '));
 
   for (let i = 0; i < seasons; i++) {
-    series.finishSeason();
+    const audit = new SeasonAudit(shape, players, series, counts, fail);
+    series.finishSeason((state, report) => audit.round(state, report));
+    counts.cars += series.state.teams.reduce((n, t) => n + t.seats.length, 0);
     const ended = freeze(series.state);
     const before = seatsOf(ended);
     const oilOf = (s: MarketState, partner: string) => s.oilPartners.find((p) => p.id === partner)!;
@@ -82,7 +227,7 @@ export function auditSeries(shape: SeriesShape, seed: number, seasons: number, p
       const { type } = oilOf(ended, t.oil.partner);
       counts.raced[type]++;
       if (ended.standings.some((table) => table[0] === t.id)) counts.titles[type]++;
-      const e = entryEffects(ended, t.id, config);
+      const e = entryEffects(ended, t.seats[0]!.id, config);
       if (e.pace < 0.995 || e.pace > 1.003 || (!config.effects.pace && e.pace !== 1)) fail(`${t.id} has pace ${e.pace}`);
       if (e.fuelBurn < 0.97 || e.fuelBurn > 1 || (!config.effects.fuel && e.fuelBurn !== 1)) fail(`${t.id} has fuel burn ${e.fuelBurn}`);
       if (e.engineRisk !== (config.effects.reliability ? OIL_TYPES[type].engineRisk : 1)) fail(`${t.id} has engine risk ${e.engineRisk}`);

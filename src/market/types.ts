@@ -93,12 +93,15 @@ export interface OilPartner {
   cash: number;
 }
 
+/** The only reasons for a change of driver during a season. Each is something that happened in the game. */
+export type MidSeasonReason = 'results' | 'money' | 'injury' | 'fallout' | 'poached';
+
 /**
  * Why a driver moved. `signed`: chose the team's offer. `filled`: took a seat nobody else had by the end.
  * `placed`: their manufacturer put them there. In `facts`, `recalledBy` is the manufacturer that lost
  * their old team as a customer.
  */
-export type MoveReason = 'signed' | 'placed' | 'filled' | 'released' | 'retired';
+export type MoveReason = MidSeasonReason | 'signed' | 'placed' | 'filled' | 'released' | 'retired';
 
 /** Kept for good. The broadcast writes its line from `reason` and `facts`, and never makes up its own. */
 export interface Move {
@@ -182,6 +185,79 @@ export interface OffSeason {
   swapped: Record<string, string>;
 }
 
+/** One race. With several championships there is one for each. */
+export interface RaceReport {
+  /** Everybody who raced, in finishing order. */
+  results: {
+    seat: string;
+    driver: string;
+    points: number;
+    /** Out of the race: was it their own fault? */
+    retired?: 'own-fault' | 'not-their-fault';
+  }[];
+  /** Every crash worth looking at: one driver and a barrier, or two drivers. `crashesFrom` makes them from the engine's events. */
+  crashes: { drivers: string[]; speed: number }[];
+  /** Orders that put this driver ahead of a teammate. */
+  teamOrders?: { favoured: string; over: string }[];
+}
+
+export interface RoundReport {
+  /** From 1. */
+  round: number;
+  /** How many this season has. */
+  rounds: number;
+  races: RaceReport[];
+}
+
+/** How a driver did in one round. Places go from 0 (last) to 1. */
+export interface Form {
+  round: number;
+  /** As in the results, from 1. */
+  position: number;
+  place: number;
+  /** What the car should have done. */
+  expected: number;
+  /** The best teammate's place and position. null: they have none, or none whose race counts. */
+  mate: { place: number; position: number } | null;
+  points: number;
+  /** false: they retired and it wasn't their fault. */
+  counts: boolean;
+}
+
+export type PressureReason = 'results' | 'money' | 'fallout';
+
+export interface Pressure {
+  reason: PressureReason;
+  /** 1: rumour, 2: warning, 3: final chance. */
+  step: number;
+  /** It has been to a warning. */
+  warned: boolean;
+  /** The boss has already let them stay once. */
+  spared: boolean;
+}
+
+/** What the market remembers during a season. */
+export interface InSeason {
+  /** How the last season ended. */
+  previous: string[][];
+  /** The last round each team raced. */
+  rounds: Record<string, number>;
+  /** By driver, the newest last. */
+  form: Record<string, Form[]>;
+  /** By team: the rounds in which teammates ran into each other, once for each time. */
+  clashes: Record<string, number[]>;
+  /** By driver: the round in which their status turned out to mean nothing. */
+  broken: Record<string, number>;
+  /** By driver: the round in which their backers left. */
+  unbacked: Record<string, number>;
+  /** By seat. */
+  pressure: Record<string, Pressure>;
+  /** Seat to the driver of another team who has been asked. */
+  approaches: Record<string, string>;
+  /** Drivers who joined a team during the season, and how many races they have had there. */
+  newcomers: Record<string, number>;
+}
+
 export interface MarketState {
   version: 1;
   /** Every draw in the off-season follows from this. */
@@ -199,6 +275,8 @@ export interface MarketState {
   contracts: Contract[];
   /** Team ids in finishing order, a list for each championship. The game fills it in when a season ends. */
   standings: string[][];
+  /** null during the off-season. null in a first season is fine: `afterRound` starts it. */
+  inSeason: InSeason | null;
   /** null while a season is on. */
   offSeason: OffSeason | null;
   /** Every move there has ever been. */
@@ -215,7 +293,15 @@ export type MarketDecision =
   | ({ type: 'offer' } & Offer)
   /** `place`: no factory driver in this seat. `retain`: let the driver go. `bid`: no offer for this seat this round. */
   | { type: 'no-offer'; seat: string }
-  /** `place-answers`, `retain-answers` and `answers`. null: turn every offer down. */
+  /** After a round: this driver takes the seat. Only while there is a reason to replace the one who has it. */
+  | { type: 'replace'; seat: string; driver: string }
+  /** After a round: ask a driver of another team in the same championship. They can come after the next round. */
+  | { type: 'approach'; seat: string; driver: string }
+  /** After a round: the driver stays, whatever has happened. */
+  | { type: 'keep'; seat: string }
+  /** After a round: this free agent stands in for the injured driver. */
+  | { type: 'cover'; seat: string; driver: string }
+  /** After a round: yes or no to the team that has asked. In the off-season: `place-answers`, `retain-answers` and `answers`. null: turn every offer down. */
   | { type: 'answer'; driver: string; seat: string | null };
 
 export type RejectReason =
@@ -236,7 +322,15 @@ export type RejectReason =
   | 'bad-contract'
   | 'two-leads'
   | 'no-money'
-  | 'no-such-offer';
+  | 'no-such-offer'
+  /** Nothing has happened that would justify it. */
+  | 'no-reason'
+  /** Too early or too late in the season. */
+  | 'closed'
+  | 'too-many-changes'
+  | 'not-asked-before'
+  | 'not-injured'
+  | 'driver-says-no';
 
 export interface RejectedDecision {
   decision: MarketDecision;
@@ -245,7 +339,26 @@ export interface RejectedDecision {
 
 export type TyreRule = { rule: 'single'; supplier: string } | { rule: 'open'; suppliers: string[] };
 
+/** Tuning for changes during a season. Places go from 0 (last) to 1. */
+export interface MidSeasonConfig {
+  /** How far behind their teammate and the car a driver has to be: with the least patient boss, and with the most. */
+  behind: { min: number; max: number };
+  /** How much better a new driver has to be than the old one has been. */
+  better: number;
+  /** Bosses at least this loyal (0-100) let a driver stay once. */
+  loyalBoss: number;
+  /** Teammates have crashed into each other from this speed (m/s). */
+  clashSpeed: number;
+  injury: {
+    /** From this speed (m/s) a crash rules a driver out for a round. Set it from the game's own races. */
+    speed: number;
+    /** And for another round for each time this much more (m/s), up to 4. */
+    perRound: number;
+  };
+}
+
 export interface MarketConfig {
+  midSeason: MidSeasonConfig;
   /** What the market changes in this series' races. Without pace, drivers don't look at the car, only at results. */
   effects: { pace: boolean; reliability: boolean; fuel: boolean };
   /** One supplier for everybody, or several that compete. Only 'single' works for now. */

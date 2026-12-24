@@ -29,7 +29,13 @@ export function marketProblems(state: MarketState): string[] {
     else if (team.oil.until < state.season) out.push(`${team.id}'s deal with ${team.oil.partner} has run out`);
     const leads = team.seats.filter((s) => s.driver && contracts.get(s.driver)?.status === 'lead');
     if (leads.length > 1) out.push(`${team.id} has two lead drivers`);
-    for (const { id, driver } of team.seats) {
+    for (const { id, driver, cover } of team.seats) {
+      if (cover) {
+        if (!known.has(cover)) out.push(`${id}: unknown driver "${cover}"`);
+        if (contracts.has(cover)) out.push(`${cover} stands in at ${id} and has a contract`);
+        if (racing.has(cover)) out.push(`${cover} has two seats`);
+        racing.add(cover);
+      }
       if (driver === null) {
         out.push(`${id} has no driver`);
         continue;

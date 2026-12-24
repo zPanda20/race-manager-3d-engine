@@ -266,7 +266,8 @@ test("a team's deals reach the race within limits, and what a series switches of
   const effects = (type: OilType, setupKnowledge: number, on = DEFAULT_MARKET.effects) => {
     team.oil.partner = state.oilPartners.find((p) => p.type === type)!.id;
     team.setupKnowledge = setupKnowledge;
-    return entryEffects(state, team.id, { ...DEFAULT_MARKET, effects: on });
+    state.inSeason!.newcomers = {};
+    return entryEffects(state, team.seats[0]!.id, { ...DEFAULT_MARKET, effects: on });
   };
   assert.deepEqual(effects('power', 1), { pace: 1.0015, engineRisk: 1.25, fuelBurn: 1 });
   assert.deepEqual(effects('efficiency', 1), { pace: 1, engineRisk: 1, fuelBurn: 0.97 });
