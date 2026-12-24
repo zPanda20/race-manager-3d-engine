@@ -1,7 +1,8 @@
 /** From the end of one season to the start of the next. */
 import { marketProblems } from './check.ts';
+import { agreeDeals, choiceProblem } from './manufacturers.ts';
 import { namedRandom } from './random.ts';
-import type { ContractStatus, MarketConfig, MarketDecision, MarketNews, MarketState, MarketTeam, MoveReason, NewsType, Offer, OffSeason, RejectedDecision, RejectReason, Seat } from './types.ts';
+import type { Contract, ContractStatus, MarketConfig, MarketDecision, MarketNews, MarketState, MarketTeam, MoveReason, NewsType, Offer, OffSeason, RejectedDecision, RejectReason, Seat } from './types.ts';
 import { leastScore, offerScore, usualSalary, View } from './value.ts';
 
 export interface OffSeasonStep {
@@ -17,6 +18,9 @@ type OffState = MarketState & { offSeason: OffSeason };
 const copyOf = <T extends MarketState>(state: T): T => ({ ...(JSON.parse(JSON.stringify({ ...state, moves: [] })) as T), moves: [...state.moves] });
 /** Whole cents, so that sums stay readable. */
 const cents = (v: number) => Math.floor(v * 100) / 100;
+/** What a team knows about setting up a manufacturer it has just moved to, and what it learns in a season. */
+const NEW_SETUP = 0.4;
+const LEARNED = 0.3;
 
 /** Close the season: contracts end, drivers get a year older and the teams get their prize money. */
 export function startOffSeason(state: MarketState, config: MarketConfig): MarketState {
@@ -37,6 +41,10 @@ export function startOffSeason(state: MarketState, config: MarketConfig): Market
       const { first, last } = config.prize;
       team.money = cents(team.money + team.seats.length * (table.length > 1 ? first + ((last - first) * i) / (table.length - 1) : first));
     });
+  for (const t of s.teams) {
+    t.brandHistory[t.manufacturer] = (t.brandHistory[t.manufacturer] ?? 0) + 1;
+    t.setupKnowledge = Math.min(1, Math.round((t.setupKnowledge + LEARNED) * 100) / 100);
+  }
   for (const d of s.drivers) {
     d.age++;
     delete d.outUntilRound;
@@ -53,7 +61,7 @@ export function startOffSeason(state: MarketState, config: MarketConfig): Market
       if (!alive.has(driver)) s.moves.push({ season: s.season + 1, round: null, driver, from: team.id, to: null, reason: 'retired', facts: {} });
       if (!signed.has(driver)) seat.driver = null;
     }
-  s.offSeason = { phase: 'retain', bidRound: 1, offers: [], from };
+  s.offSeason = { phase: 'manufacturers', bidRound: 1, offers: [], from, recalled: {} };
   return s;
 }
 
@@ -72,7 +80,9 @@ class Step {
   private readonly byTeam = new Map<string, Offer[]>();
   private readonly byDriver = new Map<string, Offer[]>();
   private readonly view: View;
-  private readonly contracts: Map<string, MarketState['contracts'][number]>;
+  private readonly contracts: Map<string, Contract>;
+  /** Seat id to the driver who had it when the season ended. */
+  private readonly lastDrivers: Map<string, string>;
   private readonly s: OffState;
   private readonly config: MarketConfig;
 
@@ -80,6 +90,7 @@ class Step {
     this.s = s;
     this.config = config;
     this.view = new View(s, config);
+    this.lastDrivers = new Map(Object.entries(s.offSeason.from).map(([driver, seat]) => [seat, driver]));
     this.contracts = new Map(s.contracts.map((c) => [c.driver, c]));
   }
 
@@ -87,6 +98,18 @@ class Step {
     const { s } = this;
     const off = s.offSeason;
     switch (off.phase) {
+      case 'manufacturers':
+        this.chooseManufacturers(decisions);
+        off.phase = 'place';
+        break;
+      case 'place':
+        this.placeFactoryDrivers(decisions);
+        off.phase = 'place-answers';
+        break;
+      case 'place-answers':
+        this.answerOffers(decisions);
+        off.phase = 'retain';
+        break;
       case 'retain':
       case 'bid':
         this.makeOffers(decisions);
@@ -138,16 +161,141 @@ class Step {
     return this.byTeam.get(team.id) ?? [];
   }
 
+  // --- Manufacturers -----------------------------------------------------------------------------
+
+  private chooseManufacturers(decisions: readonly MarketDecision[]): void {
+    const { s } = this;
+    const choices = new Map<string, Extract<MarketDecision, { type: 'manufacturer' }>>();
+    for (const d of decisions) {
+      const reason = d.type !== 'manufacturer' ? 'wrong-phase' : choices.has(d.team) ? 'already-decided' : choiceProblem(s, d, this.config);
+      if (reason) this.reject(d, reason);
+      else if (d.type === 'manufacturer') choices.set(d.team, d);
+    }
+    for (const { team, manufacturer, seasons } of agreeDeals(s, this.view, choices, this.config)) {
+      const choice = choices.get(team.id);
+      if (choice && choice.manufacturer !== manufacturer) this.reject(choice, 'no-place');
+      team.manufacturerUntil = s.season + seasons;
+      const old = team.manufacturer;
+      if (manufacturer === old) continue;
+      team.manufacturer = manufacturer;
+      team.setupKnowledge = NEW_SETUP;
+      const facts = { from: old, to: manufacturer, seasons, together: team.brandHistory[old]! };
+      this.report('manufacturer-swap', team.id, [], [team.id], facts, 30 + 40 * this.view.teamPlace(team.id));
+      for (const seat of team.seats) {
+        const contract = seat.driver ? this.contracts.get(seat.driver)! : null;
+        if (contract?.holder.type !== 'manufacturer') continue;
+        // The driver stays with the old manufacturer, which has to find them something else.
+        delete contract.placedAt;
+        s.offSeason.recalled[contract.driver] = old;
+        seat.driver = null;
+        this.report('factory-recall', contract.driver, [contract.driver], [team.id], { manufacturer: old, to: manufacturer }, 75 + 25 * this.view.place(contract.driver));
+      }
+    }
+  }
+
+  /** Manufacturers put their own drivers in open seats, then make offers to new ones for their customers. */
+  private placeFactoryDrivers(decisions: readonly MarketDecision[]): void {
+    const { s } = this;
+    const refused = new Set<string>();
+    for (const d of decisions) {
+      const reason = d.type !== 'no-offer' ? 'wrong-phase' : refused.has(d.seat) ? 'already-decided' : this.seatProblem(d.seat);
+      if (reason) this.reject(d, reason);
+      else if (d.type === 'no-offer') refused.add(d.seat);
+    }
+    const seatsAt = (kind: MarketTeam['kind'], maker: string) => this.openSeats().filter(({ team, seat }) => team.kind === kind && team.manufacturer === maker && !refused.has(seat.id));
+
+    for (const { id: maker } of [...s.manufacturers].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+      const theirs = s.contracts.filter((c) => c.holder.type === 'manufacturer' && c.holder.id === maker);
+      const atCustomers = () => theirs.filter((c) => c.placedAt && this.view.teams.get(c.placedAt)!.kind === 'customer');
+      // A seat at the factory team goes to the best of those it called back or has at its customers.
+      for (const { team, seat } of seatsAt('factory', maker)) {
+        const best = this.bestOf(team, [...theirs.filter((c) => !c.placedAt), ...atCustomers()]);
+        if (best && this.goodEnough(team, best.driver) && this.improves(team, seat, best.driver)) this.place(best, team, seat);
+      }
+      // Those it called back go to another customer, the best driver first.
+      for (const contract of theirs.filter((c) => !c.placedAt).sort((a, b) => this.view.place(b.driver) - this.view.place(a.driver))) {
+        const at = seatsAt('customer', maker).find(({ team, seat }) => this.improves(team, seat, contract.driver));
+        if (at) this.place(contract, at.team, at.seat);
+        else this.setFree(contract);
+      }
+      let places = this.config.factory.drivers - atCustomers().length;
+      for (const { team, seat } of seatsAt('customer', maker)) {
+        if (places <= 0) break;
+        const offer = this.factoryOffer(maker, team, seat);
+        if (!offer) continue;
+        this.put(offer);
+        places--;
+      }
+    }
+  }
+
+  private bestOf(team: MarketTeam, contracts: Contract[]): Contract | undefined {
+    const worth = (c: Contract) => this.view.worth(team, this.view.drivers.get(c.driver)!);
+    return contracts.sort((a, b) => worth(b) - worth(a) || (a.driver < b.driver ? -1 : 1))[0];
+  }
+
+  /** The driver who had a seat, if the team could still keep them. */
+  private incumbent(seat: Seat): string | undefined {
+    const driver = this.lastDrivers.get(seat.id);
+    return driver && this.view.drivers.has(driver) && this.isFree(driver) ? driver : undefined;
+  }
+
+  /** Would this driver be better for the team than the one it could keep? */
+  private improves(team: MarketTeam, seat: Seat, driver: string): boolean {
+    const old = this.incumbent(seat);
+    const worth = (id: string) => this.view.worth(team, this.view.drivers.get(id)!);
+    return !old || old === driver || worth(driver) > worth(old);
+  }
+
+  private place(contract: Contract, team: MarketTeam, seat: Seat): void {
+    const { driver, salary } = contract;
+    const old = contract.placedAt && this.view.teams.get(contract.placedAt)!.seats.find((x) => x.driver === driver);
+    if (old) old.driver = null;
+    contract.status = this.statusFor(team, driver);
+    contract.placedAt = team.id;
+    seat.driver = driver;
+    const from = this.lastTeam(driver);
+    const facts = { manufacturer: contract.holder.id, salary, seasons: contract.until - this.s.season, status: contract.status };
+    this.move(driver, from, team.id, 'placed', facts);
+    this.tell('placed', driver, from ? [team.id, from] : [team.id], facts);
+  }
+
+  private setFree(contract: Contract): void {
+    this.s.contracts.splice(this.s.contracts.indexOf(contract), 1);
+    this.contracts.delete(contract.driver);
+  }
+
+  /** A manufacturer's offer for a seat at a customer: the best driver who would probably say yes. */
+  private factoryOffer(maker: string, team: MarketTeam, seat: Seat): Offer | null {
+    for (const driver of this.view.ranking(team)) {
+      if (!this.isFree(driver.id) || this.byDriver.has(driver.id)) continue;
+      if (!this.improves(team, seat, driver.id)) return null;
+      const from = this.lastTeam(driver.id);
+      // It doesn't take a driver from its own factory team.
+      const last = from ? this.view.teams.get(from)! : null;
+      if (last?.kind === 'factory' && last.manufacturer === maker) continue;
+      const usual = usualSalary(this.view.place(driver.id), this.config);
+      if (usual > this.config.factory.salary) continue;
+      const salary = cents(Math.min(this.config.factory.salary, usual * 1.5));
+      const offer = { seat: seat.id, driver: driver.id, salary, seasons: this.seasonsFor(team, driver.id), status: this.statusFor(team, driver.id), factory: maker };
+      if (offerScore(this.view, driver, team, offer, from) >= this.leastEarly(driver.id, 'place-answers')) return offer;
+    }
+    return null;
+  }
+
   // --- Offers ------------------------------------------------------------------------------------
 
   private makeOffers(decisions: readonly MarketDecision[]): void {
-    const { from, phase } = this.s.offSeason;
-    const last = new Map(Object.entries(from).map(([driver, seat]) => [seat, driver]));
+    const { phase } = this.s.offSeason;
     const decided = new Set<string>();
     for (const d of decisions) {
-      const reason = d.type === 'answer' ? 'wrong-phase' : decided.has(d.seat) ? 'already-decided' : d.type === 'no-offer' ? this.seatProblem(d.seat) : this.offerProblem(d);
-      if (reason || d.type === 'answer') {
-        this.reject(d, reason ?? 'wrong-phase');
+      if (d.type === 'answer' || d.type === 'manufacturer') {
+        this.reject(d, 'wrong-phase');
+        continue;
+      }
+      const reason = decided.has(d.seat) ? 'already-decided' : d.type === 'no-offer' ? this.seatProblem(d.seat) : this.offerProblem(d);
+      if (reason) {
+        this.reject(d, reason);
         continue;
       }
       decided.add(d.seat);
@@ -155,7 +303,7 @@ class Step {
     }
     for (const { team, seat } of this.openSeats()) {
       if (decided.has(seat.id)) continue;
-      const offer = phase === 'retain' ? this.retainOffer(team, seat, last.get(seat.id)) : this.bestBid(team, seat);
+      const offer = phase === 'retain' ? this.retainOffer(team, seat, this.lastDrivers.get(seat.id)) : this.bestBid(team, seat);
       if (offer) this.put(offer);
     }
   }
@@ -186,9 +334,20 @@ class Step {
     return team.seats.flatMap((x) => (x.driver ? [x.driver] : []));
   }
 
-  /** What a team can still promise for next season, after its contracts and the offers it has out. */
+  /** A customer team doesn't pay its factory drivers: their manufacturer does. */
+  private pays(team: MarketTeam, driver: string): number {
+    const contract = this.contracts.get(driver)!;
+    return team.kind === 'customer' && contract.holder.type === 'manufacturer' ? 0 : contract.salary;
+  }
+
+  /** What a customer team pays its manufacturer for a season. */
+  private carPrice(team: MarketTeam): number {
+    return team.kind === 'factory' ? 0 : this.s.manufacturers.find((m) => m.id === team.manufacturer)!.price;
+  }
+
+  /** What a team can still promise for next season, after its cars, its contracts and the offers it has out. */
   private moneyLeft(team: MarketTeam): number {
-    return team.money - this.mates(team).reduce((sum, id) => sum + this.contracts.get(id)!.salary, 0) - this.offersOf(team).reduce((sum, o) => sum + o.salary, 0);
+    return team.money - this.carPrice(team) - this.mates(team).reduce((sum, id) => sum + this.pays(team, id), 0) - this.offersOf(team).reduce((sum, o) => sum + o.salary, 0);
   }
 
   /** The AI's offer to a driver, or null if the team can't pay anything near what they usually earn. */
@@ -224,8 +383,13 @@ class Step {
   private retainOffer(team: MarketTeam, seat: Seat, driver: string | undefined): Offer | null {
     const def = driver && this.view.drivers.get(driver);
     if (!def || !this.isFree(driver)) return null;
+    return this.goodEnough(team, driver) ? this.offerTo(team, seat, driver) : null;
+  }
+
+  /** Loyal bosses settle for less. */
+  private goodEnough(team: MarketTeam, driver: string): boolean {
     const patience = 0.1 + (0.25 * team.boss.loyalty) / 100;
-    return this.view.worth(team, def) < this.view.teamPlace(team.id) - patience ? null : this.offerTo(team, seat, driver);
+    return this.view.worth(team, this.view.drivers.get(driver)!) >= this.view.teamPlace(team.id) - patience;
   }
 
   /** The best free agent who would probably say yes, and hasn't got a better offer already. */
@@ -277,9 +441,13 @@ class Step {
     // Equal: their own team first, then by id.
     scored.sort((a, b) => b.score - a.score || Number(b.team === from) - Number(a.team === from) || (a.team < b.team ? -1 : 1));
     const best = scored[0]!;
-    // Before the bidding starts, something better may still come.
-    const least = leastScore(this.view, id, bidRound) + (phase === 'retain-answers' ? this.config.restless : -0.02);
+    const least = phase === 'answers' ? leastScore(this.view, id, bidRound) - 0.02 : this.leastEarly(id, phase);
     return best.score >= least ? best.offer : undefined;
+  }
+
+  /** Before the bidding starts something better may still come. A manufacturer's offer is hard to turn down, though. */
+  private leastEarly(driver: string, phase: OffSeason['phase']): number {
+    return leastScore(this.view, driver, 1) + this.config.restless * (phase === 'place-answers' ? 0.4 : 1);
   }
 
   // --- Contracts ---------------------------------------------------------------------------------
@@ -289,9 +457,11 @@ class Step {
     const team = this.view.teamOf(offer.seat);
     const season = s.season + 1;
     const { driver, salary, seasons, status } = offer;
-    const contract = {
+    // A factory team's drivers have their contract with the manufacturer.
+    const maker = offer.factory ?? (team.kind === 'factory' ? team.manufacturer : null);
+    const contract: Contract = {
       driver,
-      holder: { type: 'team' as const, id: team.id },
+      ...(maker ? { holder: { type: 'manufacturer', id: maker }, placedAt: team.id } : { holder: { type: 'team', id: team.id } }),
       from: season,
       until: s.season + seasons,
       salary,
@@ -302,21 +472,26 @@ class Step {
     this.contracts.set(driver, contract);
     team.seats.find((x) => x.id === offer.seat)!.driver = driver;
     const from = this.lastTeam(driver);
-    const facts = { salary, seasons, status };
+    const facts = { salary, seasons, status, ...(maker && { manufacturer: maker }) };
     // Only a new team is a move.
     if (from !== team.id) this.move(driver, from, team.id, how === 'filled' ? 'filled' : 'signed', facts);
     this.tell(from === team.id ? 're-signed' : 'signed', driver, from === team.id || !from ? [team.id] : [team.id, from], facts);
   }
 
   private move(driver: string, from: string | null, to: string | null, reason: MoveReason, facts: Record<string, string | number>): void {
-    this.s.moves.push({ season: this.s.season + 1, round: null, driver, from, to, reason, facts });
+    const recalledBy = this.s.offSeason.recalled[driver];
+    this.s.moves.push({ season: this.s.season + 1, round: null, driver, from, to, reason, facts: recalledBy ? { ...facts, recalledBy } : facts });
   }
 
   private tell(type: NewsType, driver: string, teams: string[], facts: Record<string, string | number>): void {
-    const season = this.s.season + 1;
     const weight = type === 're-signed' ? 0.5 : 1;
-    const importance = Math.round(weight * (60 * this.view.place(driver) + 40 * Math.max(...teams.map((t) => this.view.teamPlace(t)))));
-    this.news.push({ id: `s${season}-off-${type}-${driver}`, season, round: null, type, drivers: [driver], teams, facts, importance });
+    this.report(type, driver, [driver], teams, facts, weight * (60 * this.view.place(driver) + 40 * Math.max(...teams.map((t) => this.view.teamPlace(t)))));
+  }
+
+  /** `about`: the driver or team it is about, which makes the id. */
+  private report(type: NewsType, about: string, drivers: string[], teams: string[], facts: Record<string, string | number>, importance: number): void {
+    const season = this.s.season + 1;
+    this.news.push({ id: `s${season}-off-${type}-${about}`, season, round: null, type, drivers, teams, facts, importance: Math.round(importance) });
   }
 
   private fill(): void {
@@ -336,8 +511,10 @@ class Step {
       this.move(driver, from, null, 'released', { lastSeason: s.season });
       this.tell('released', driver, [from], { lastSeason: s.season });
     }
-    for (const team of s.teams)
-      for (const id of this.mates(team)) team.money = cents(team.money - this.contracts.get(id)!.salary + this.view.drivers.get(id)!.backing);
+    for (const team of s.teams) {
+      team.money = cents(team.money - this.carPrice(team));
+      for (const id of this.mates(team)) team.money = cents(team.money - this.pays(team, id) + this.view.drivers.get(id)!.backing);
+    }
     s.season++;
     s.standings = [];
     (s as MarketState).offSeason = null;

@@ -13,7 +13,7 @@ Extracted and generalised from RallyX Manager (copied, never moved):
 - the AI TV director, replays and camera rig
 - the car loader, livery projection, number plates and effects
 
-New here, and not released yet: the **driver market** in `src/market/`, with contracts and free agency in the off-season. [docs/MARKET.md](docs/MARKET.md) is its spec. It will become `race-manager-3d-engine/market` in v0.5.0.
+New here, and not released yet: the **driver market** in `src/market/`, with manufacturers, factory drivers, contracts and free agency in the off-season. [docs/MARKET.md](docs/MARKET.md) is its spec. It will become `race-manager-3d-engine/market` in v0.5.0.
 
 Game rules are **plug-ins**:
 - `rules/rallycross`: RallyX's joker lap, mixed surfaces and jumps. The tests check that it gives RallyX's own races, bit for bit.

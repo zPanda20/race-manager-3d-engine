@@ -14,6 +14,8 @@ const pct = (a: number, b: number) => `${((100 * a) / Math.max(1, b)).toFixed(1)
 const row = (cells: string[]) => console.log(cells.map((c, i) => (i ? c.padStart(13) : c.padEnd(22))).join(''));
 /** Drivers changing team in an off-season. */
 const TARGET = [0.2, 0.35] as const;
+/** Customer teams changing manufacturer in an off-season. */
+const SWAPS = [0.1, 0.2] as const;
 
 /** Play every series whose number belongs to this part. */
 function play(own: number): [string, Counts][] {
@@ -48,7 +50,7 @@ if (part !== undefined) {
 
 async function report(): Promise<void> {
   const started = Date.now();
-  const processes = Math.max(1, Math.min(4, availableParallelism() - 1));
+  const processes = Math.max(1, Math.min(6, availableParallelism() - 2));
   const totals = new Map<string, Counts>();
   for (const list of await Promise.all(Array.from({ length: processes }, (_, i) => inProcess(i, processes))))
     for (const [key, c] of list) {
@@ -60,13 +62,17 @@ async function report(): Promise<void> {
   let missed = 0;
   for (const [name, c] of totals) {
     const share = c.changedTeam / c.drivers;
-    const ok = share >= TARGET[0] && share <= TARGET[1];
+    const swaps = c.swaps / c.customers;
+    const ok = share >= TARGET[0] && share <= TARGET[1] && swaps >= SWAPS[0] && swaps <= SWAPS[1];
     // Players who decide at random don't say anything about the tuning.
     if (!ok && !name.endsWith('players')) missed++;
     row([name, `${c.offSeasons}`, pct(c.changedTeam, c.drivers), pct(c.lostSeat, c.drivers), `${(c.open / c.offSeasons).toFixed(1)}`, pct(c.filled, c.open), pct(c.broke, c.teams)]);
     if (c.rejected + c.accepted) console.log(`  decisions: ${c.accepted} counted, ${c.rejected} turned down`);
   }
+  console.log();
+  row(['', 'deals ended', 'swapped', 'placed', 'called back', 'found a seat']);
+  for (const [name, c] of totals) row([name, pct(c.deals, c.customers), pct(c.swaps, c.customers), (c.placed / c.offSeasons).toFixed(1), (c.recalled / c.offSeasons).toFixed(2), pct(c.rescued, c.recalled)]);
   console.log(`\nEverything that must hold does, in ${series} series of ${seasons} seasons (${((Date.now() - started) / 1000).toFixed(0)} s).`);
-  console.log(`Target: ${TARGET[0] * 100} to ${TARGET[1] * 100}% of drivers change team. ${missed ? `${missed} kind(s) of series miss it.` : 'Every kind of series is inside it.'} Series with players don't count for this: they decide at random.`);
+  console.log(`Targets: ${TARGET[0] * 100} to ${TARGET[1] * 100}% of drivers change team, and ${SWAPS[0] * 100} to ${SWAPS[1] * 100}% of customer teams change manufacturer. ${missed ? `${missed} kind(s) of series miss one.` : 'Every kind of series meets both.'} Series with players don't count for this: they decide at random.`);
   if (missed) process.exitCode = 1;
 }
