@@ -83,7 +83,7 @@ export interface DriveTarget {
  * Drivers leave a car alongside some room, so they never push. Leaning is pushing on purpose: the car steers for a
  * place `by` metres inside the other one, and the bodies touch and shove. The larger `by` (0.4 to 1.2 is a good range),
  * the harder the touch. The other car gives way slowly, by about 0.6 m/s. It does nothing until the cars are alongside, and the road's edges
- * still count. The two don't brake for each other meanwhile, although they are nearly in one lane.
+ * still count. Both must be driving on the same path. The two don't brake for each other meanwhile, although they are nearly in one lane.
  */
 export interface Lean {
   /** Which car, by its place in the entries. */

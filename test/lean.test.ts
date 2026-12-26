@@ -57,6 +57,54 @@ test('a car that leans pushes the other one over, and stays on the road', () => 
   assert.ok(race.cars.every((c) => c.state === 'drive'));
 });
 
+/** Where car 0 goes while car 1 is close beside it but not driving with it. `trouble` says how that came about. */
+function besideTrouble(trouble: 'spin' | 'pit', by: number | null) {
+  let leaning = false;
+  const rules: RulesPlugin<PitCar, PitState> = {
+    ...pitRules,
+    knobs: { ...pitRules.knobs, mistakeRate: 0, failureRate: 0 },
+    takeBranch: (_race, car) => trouble === 'pit' && car.idx === 1,
+    drive(race, car, target) {
+      const [a, b] = race.cars;
+      const lead = car.progress - (car === a ? b : a).progress;
+      target.v = Math.min(target.v, 20 - Math.max(-2, Math.min(2, lead)));
+      // Side by side. The pit lane is on the right, and car 1 finds its own way there.
+      target.follow = false;
+      if (car === a) target.d = trouble === 'pit' ? 1 : -1.5;
+      else if (trouble === 'spin') target.d = 1.5;
+      if (car === a && leaning && by !== null) target.lean = { car: 1, by };
+    },
+  };
+  const race = createRace<PitCar, PitState>(createRaceContext(track, rules), pitSetup(1, 3, 2), { frames: 'none' });
+  const [a, b] = race.cars;
+  const way: number[] = [];
+  let near = 0;
+  while (race.t < 200 && way.length < 180) {
+    if (!leaning && a.lap >= 1 && Math.abs(a.progress - b.progress) < 1) {
+      if (trouble === 'pit') leaning = b.path === 'pit';
+      else if (a.s > 20 && a.s < 60) {
+        race.startSpin(b, 4);
+        leaning = true;
+      }
+    }
+    step(race);
+    if (!leaning) continue;
+    way.push(a.d);
+    const [x, z] = [b.x - a.x, b.z - a.z];
+    if (Math.abs(x * a.tx + z * a.tz) < pitRules.vehicle.length && Math.abs(x * -a.tz + z * a.tx) < 8) near++;
+  }
+  assert.ok(near > 10, `they were only close for ${near} ticks`);
+  return way;
+}
+
+test('nobody leans on a car that spins', () => {
+  assert.deepEqual(besideTrouble('spin', 1), besideTrouble('spin', null));
+});
+
+test('nobody leans on a car on another path', () => {
+  assert.deepEqual(besideTrouble('pit', 1), besideTrouble('pit', null));
+});
+
 test('naming a car that is not alongside changes nothing', () => {
   const run = (rules: typeof pitRules) => {
     const race = createRace<PitCar, PitState>(createRaceContext(track, rules), pitSetup(3, 2), { frames: 'none' });

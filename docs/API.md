@@ -351,7 +351,9 @@ const recovery: RecoveryRules = {
 - `by` between 0.4 and 1.2 works well: more means a harder touch. The other car moves over by about 0.6 m/s. One whose `style` is `'elbows'` holds its place.
 - It does nothing until the cars overlap along the road, and it never steers over the road's edge.
 - The two don't brake for each other meanwhile. Keep it short, and look at the corner ahead yourself.
-- What a touch costs is up to your `onContact`. `car.leanOn` says who is leaning on whom (-1: nobody).
+- It works only between two cars that are driving on the same path. A car that spins, or waits beside the road to come back, is left alone.
+- `onContact` hears only of a new touch that closes at `contactMinClosing` or more. Most pushes are softer than that, and a push that is held isn't told again. Decide what leaning costs in your own rules, from where the two cars are.
+- `car.leanOn` is the car the rules asked for (-1: none), also while it is still out of reach.
 
 **Surfaces.** Give a `SurfaceDef` for every surface name your tracks use. `asphalt` is always needed: it is the surface of any road with no surface listed.
 

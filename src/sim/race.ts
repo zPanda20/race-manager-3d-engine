@@ -672,7 +672,8 @@ export class Race<X = any, S = any> {
       const along = rx * c.tx + rz * c.tz;
       const across = rx * -c.tz + rz * c.tx;
       const blocking = o.state !== 'drive' ? carWidth + 0.9 : carWidth + 0.25;
-      const pushing = (c.leanOn === o.idx || o.leanOn === c.idx) && Math.abs(along) < carLength && Math.abs(across) >= carWidth - 0.3;
+      const pushing =
+        (c.leanOn === o.idx || o.leanOn === c.idx) && o.path === c.path && o.state === 'drive' && c.waitT === NOT_WAITING && o.waitT === NOT_WAITING && Math.abs(along) < carLength && Math.abs(across) >= carWidth - 0.3;
       if (along > 0 && along < aheadAlong && Math.abs(across) < blocking && !pushing) {
         ahead = o;
         aheadAlong = along;
