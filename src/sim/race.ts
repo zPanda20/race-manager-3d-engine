@@ -26,7 +26,7 @@ import { CommandQueue, type Command, type LoggedCommand, type RejectedCommand } 
 import { defaultBarrier, defaultContact, defaultFailures } from './incidents.ts';
 import { PhysicsWorld } from './physics.ts';
 import { buildLines, withGrip, REJOIN_LENGTH, type RacingLine, type TrackLines } from './racingLine.ts';
-import { G, sidePull, tyreLoad } from './slopes.ts';
+import { G, bankAt, sidePull, tyreLoad } from './slopes.ts';
 import { defaultSlip, type BranchRules, type DriveTarget, type RulesPlugin } from './rules.ts';
 import {
   BASE_STRIDE,
@@ -606,12 +606,32 @@ export class Race<X = any, S = any> {
       const coef = inside ? this.rules.knobs.offLinePenaltyInside : this.rules.knobs.offLinePenaltyOutside * this.rules.surfaces[surface].outsideLoss;
       v *= 1 - coef * cornerness * Math.min(2.5, Math.abs(off) / 3);
     }
+    if (line.slopes?.lanes) v *= this.laneFactor(c, line);
     if (c.finished) v *= 0.5;
     if (c.off > 0) {
       const { surfaces, runoff } = this.rules;
       v = Math.min(v * Math.sqrt((surfaces[surface].grip * (c.grip[surface] ?? 1)) / surfaces[line.surface[i]].grip), runoff!.speed);
     }
     return v;
+  }
+
+  /** On progressive banking: how much faster or slower than on the line the car's own part of the road lets it corner. 1 on the line. */
+  private laneFactor(c: Car, line: RacingLine): number {
+    const { i } = c;
+    const slopes = line.slopes!;
+    const k = line.k[i];
+    // Flat out, or on a straight, it makes no difference.
+    if (line.vCap[i] >= slopes.top[i] || Math.abs(k) < 1e-4) return 1;
+    const surface = this.surface(c);
+    const mu = this.rules.surfaces[surface].grip * (c.grip[surface] ?? 1);
+    /** Speed² a bend can be taken at with this banking, but for its radius. */
+    const hold = (d: number) => {
+      const help = Math.max(0.05 - mu, Math.sign(k) * bankAt(slopes, i, d));
+      return (mu + help) / Math.max(0.1, 1 - mu * help);
+    };
+    // It grows from nothing as the road starts to bend.
+    const factor = 1 + (Math.sqrt(hold(c.d) / hold(line.d[i])) - 1) * Math.min(1, Math.abs(k) * 500);
+    return Math.min(factor, slopes.top[i] / line.vCap[i]);
   }
 
   private decide(c: Car, dt: number) {
@@ -988,7 +1008,7 @@ export class Race<X = any, S = any> {
     const surface = this.surface(c, i);
     const def = this.rules.surfaces[surface];
     const grip = c.grip[surface] ?? 1;
-    const load = clamp(sidePull(c.v * c.v, k, line.slopes, i) / (def.grip * grip * G * 0.8 * tyreLoad(this.rules.vehicle, c.v * c.v, line.slopes, i)), 0, 1);
+    const load = clamp(sidePull(c.v * c.v, k, line.slopes, i, c.d) / (def.grip * grip * G * 0.8 * tyreLoad(this.rules.vehicle, c.v * c.v, line.slopes, i)), 0, 1);
     const tight = clamp((ak - 1 / 30) / (1 / 14 - 1 / 30), 0, 1);
     const fast = def.slide * slip(this.slip.drift[surface], grip);
     const full = Math.max(fast, this.rules.knobs.hairpinDrift * def.tightSlide * (0.85 + (c.aggr / 100) * 0.3));

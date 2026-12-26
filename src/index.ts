@@ -4,6 +4,7 @@ export { createRng, hash2, type Rng } from './math/rng.ts';
 export { catmullRom, polylineLength } from './math/spline.ts';
 export * from './track/trackTypes.ts';
 export { TrackPath, type PathProjection, type PathSample } from './track/trackPath.ts';
+export { bankAt, type Lanes, type Slopes } from './sim/slopes.ts';
 export { Track, bankHeight, bridgeHeight, checkTrack, ridgeHeight, roadLift, type Branch, type Crossing, type GridSlot, type Junction } from './track/track.ts';
 export { barriersOf, buildBarriers, type Barriers, type RunoffWidth, type Side } from './track/runoff.ts';
 export * from './sim/types.ts';

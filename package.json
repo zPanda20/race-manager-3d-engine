@@ -1,6 +1,6 @@
 {
   "name": "race-manager-3d-engine",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Shared race engine for Luke's 3D racing games: a deterministic simulation with live stepping, tracks, timelines, a TV director and the car rendering.",
   "license": "UNLICENSED",
   "type": "module",
