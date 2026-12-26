@@ -21,7 +21,7 @@ This is the contract games code against. If something isn't described here, it m
 
 ```json
 "dependencies": {
-  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.5.0"
+  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.6.0"
 }
 ```
 
@@ -298,6 +298,7 @@ export const openWheel: RulesPlugin<MyCar, { safetyCar: boolean }> = {
 | No overtaking | `mayPass` |
 | Penalties, breakdowns, spins | `race.addPenalty`, `race.fail`, `race.startSpin` |
 | Cars that break down more or less often than others | `engineRisk` from `setupCar`. It multiplies the chance of an engine failure or a retirement, not of a puncture |
+| Leaning on a car alongside, to push it off its line | `target.lean` in `drive`. See below |
 | Your own contact, barrier or failure rules | `onContact`, `onBarrier`, `failures`. `defaultContact`, `defaultBarrier` and `defaultFailures` can be called from them |
 | When the race ends | `isFinished`: for example everyone at the line once the winner is home |
 | News for players and the director | `race.event(type, cars, value?, note?)` |
@@ -343,6 +344,14 @@ const recovery: RecoveryRules = {
 - With `runoff`, cars also hold their line in fast bends. Without it, a small drift towards the outside is left as it always was, held by the edge of the road, so that older games' races don't change.
 
 `runoff` and `recovery` are separate, and both are off by default. Change your rules' `version` when you switch them on.
+
+**Leaning.** Drivers keep clear of a car beside them, so they don't push. In `drive`, `target.lean = { car, by }` makes one push another that is alongside: it steers for a place `by` metres inside it, and the bodies touch and shove.
+
+- Ask for it each tick it should last. It is `null` at the start of every tick, and nothing changes for rules that never set it.
+- `by` between 0.4 and 1.2 works well: more means a harder touch. The other car moves over by about 0.6 m/s. One whose `style` is `'elbows'` holds its place.
+- It does nothing until the cars overlap along the road, and it never steers over the road's edge.
+- The two don't brake for each other meanwhile. Keep it short, and look at the corner ahead yourself.
+- What a touch costs is up to your `onContact`. `car.leanOn` says who is leaning on whom (-1: nobody).
 
 **Surfaces.** Give a `SurfaceDef` for every surface name your tracks use. `asphalt` is always needed: it is the surface of any road with no surface listed.
 

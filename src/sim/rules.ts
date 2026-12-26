@@ -75,6 +75,20 @@ export interface DriveTarget {
   d: number;
   /** On its racing line. Set it to false when `d` is somewhere else. */
   follow: boolean;
+  /** Lean on a car that is alongside. Null at the start of every tick: ask for it each tick it should last. */
+  lean: Lean | null;
+}
+
+/**
+ * Drivers leave a car alongside some room, so they never push. Leaning is pushing on purpose: the car steers for a
+ * place `by` metres inside the other one, and the bodies touch and shove. The larger `by` (0.4 to 1.2 is a good range),
+ * the harder the touch. The other car gives way slowly, by about 0.6 m/s. It does nothing until the cars are alongside, and the road's edges
+ * still count. The two don't brake for each other meanwhile, although they are nearly in one lane.
+ */
+export interface Lean {
+  /** Which car, by its place in the entries. */
+  car: number;
+  by: number;
 }
 
 /** The ground beside the lap: cars can leave the road and come back. */
