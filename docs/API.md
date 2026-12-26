@@ -21,7 +21,7 @@ This is the contract games code against. If something isn't described here, it m
 
 ```json
 "dependencies": {
-  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.6.0"
+  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.7.0"
 }
 ```
 
@@ -310,6 +310,7 @@ export const openWheel: RulesPlugin<MyCar, { safetyCar: boolean }> = {
 
 - Climbs slow a car's acceleration and shorten its braking. Descents do the opposite, and can carry it a little past `vehicle.maxSpeed`.
 - Banking towards the inside of a bend raises the speed a car can take it at. A road that falls away to the outside lowers it.
+- **Progressive banking**, steeper towards the wall, comes from `across` on a bank: `{ ...bank, slope: 0.34, across: [[-7, -0.02], [7, 0.02]] }` is 0.32 on the inside, 0.34 in the middle and 0.36 outside. The road curves up smoothly from one lane to the next, and a car anywhere on it, also between two lanes, gets the tilt and the grip of that very place. `bankAt(line.slopes, i, d)` gives your rules the banking `d` metres right of the centreline.
 - Dips press the car onto the road, and crests make it light: less grip for turning and braking.
 
 The racing lines and braking points take all of it into account. It is measured over about 25 m of road, so small wrinkles in a track's height data don't matter. Race the same track with and without it to compare. Change your rules' `version` when you switch it on. Don't use it on tracks with `ridges`: jumps are the rules' own business.

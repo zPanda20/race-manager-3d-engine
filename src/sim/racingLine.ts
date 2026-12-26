@@ -9,7 +9,7 @@ import type { Branch, Track } from '../track/track.ts';
 import type { TrackPath } from '../track/trackPath.ts';
 import type { PathId } from '../track/trackTypes.ts';
 import type { SurfaceDef, SurfaceGrip, VehicleDef } from './types.ts';
-import { G, joinSlopes, measureSlopes, sidePull, tyreLoad, type Slopes } from './slopes.ts';
+import { G, bankAt, joinSlopes, measureSlopes, sidePull, tyreLoad, type Slopes } from './slopes.ts';
 import * as D from '../math/dmath.ts';
 
 /** What the lines are worked out for: the car and the surfaces it drives on. */
@@ -343,7 +343,7 @@ function speeds(model: LineModel, path: Road, d: Float64Array, grip?: SurfaceGri
     // Banking (`help`, + towards the inside) pulls the car round and turns some of the bend into
     // grip; a dip presses it onto the road and a crest does the opposite.
     const kk = Math.abs(k[i]);
-    const help = slopes ? Math.max(0.05 - mu, Math.sign(k[i]) * slopes.bank[i]) : 0;
+    const help = slopes ? Math.max(0.05 - mu, Math.sign(k[i]) * bankAt(slopes, i, d[i])) : 0;
     const dip = slopes ? slopes.dip[i] : 0;
     const top = slopes ? slopes.top[i] : vMax;
     const bend = kk * (1 - mu * help) - mu * dip - mu * G * vehicle.downforce;
@@ -361,7 +361,7 @@ function speeds(model: LineModel, path: Road, d: Float64Array, grip?: SurfaceGri
       const { mu, brake: full } = at(i);
       const v2 = D.sqr(vCap[next]);
       const load = tyreLoad(vehicle, v2, slopes, i);
-      const turning = Math.min(1, sidePull(v2, k[i], slopes, i) / (mu * G * load));
+      const turning = Math.min(1, sidePull(v2, k[i], slopes, i, d[i]) / (mu * G * load));
       const tyres = full * Math.max(0.3, Math.sqrt(1 - turning * turning)) * load;
       // A climb helps to slow down, a descent works against it.
       const brake = slopes ? Math.max(0, tyres + G * slopes.climb[i]) : tyres;

@@ -96,6 +96,12 @@ export interface BankDef {
   z: number;
   r: number;
   slope: number;
+  /**
+   * Progressive banking: [metres outwards from the circle, slope there on top of `slope`] pairs, from
+   * the inside out. It runs evenly from one to the next and stays as it is beyond the first and the last,
+   * so the road curves up without a step between its lanes.
+   */
+  across?: [number, number][];
   halfWidth: number;
   edge: number;
   a0: number;

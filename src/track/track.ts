@@ -62,6 +62,24 @@ function findCrossing(b: BridgeDef, main: TrackPath): Crossing {
 
 const TAU = 2 * Math.PI;
 
+/** Height that progressive banking adds `d` metres outwards from the circle: its slopes added up on the way there. */
+function acrossHeight(pairs: [number, number][], d: number): number {
+  /** Added up from the first pair to `x`. */
+  const upTo = (x: number) => {
+    if (x <= pairs[0][0]) return pairs[0][1] * (x - pairs[0][0]);
+    let h = 0;
+    for (let i = 1; i < pairs.length; i++) {
+      const [[from, slope], [to, next]] = [pairs[i - 1], pairs[i]];
+      const run = Math.min(x, to) - from;
+      h += run * (slope + ((next - slope) * run) / (2 * (to - from)));
+      if (x <= to) return h;
+    }
+    const [end, slope] = pairs[pairs.length - 1];
+    return h + slope * (x - end);
+  };
+  return upTo(d) - upTo(0);
+}
+
 /** Height a banked corner adds at (x, z): zero on its centreline, up outside, down inside. */
 export function bankHeight(b: BankDef, x: number, z: number): number {
   const dx = x - b.x;
@@ -74,7 +92,7 @@ export function bankHeight(b: BankDef, x: number, z: number): number {
   const u = (((D.atan2(dz, dx) - b.a0) % TAU) + TAU) % TAU;
   if (u > span) return 0;
   const along = smoothstep(u / b.fade) * smoothstep((span - u) / b.fade);
-  return b.slope * d * across * along;
+  return (b.slope * d + (b.across ? acrossHeight(b.across, d) : 0)) * across * along;
 }
 
 /** Road surface height above the ground field, per route (keeps overlapping roads from flickering). */
@@ -281,5 +299,8 @@ export function checkTrack(def: TrackDef): void {
     checkWidths(id, p);
   }
   if (!def.elevation?.plane) bad('it needs elevation.plane (all zeros for a flat track)');
+  for (const { across } of def.elevation.banks ?? []) {
+    if (across && (across.length < 2 || across.some(([d], i) => i > 0 && !(d > across[i - 1][0])))) bad("a bank's `across` needs at least 2 pairs, from the inside out");
+  }
   if (!def.grid || !def.paths[def.grid.path]) bad('grid.path must be one of its routes');
 }
