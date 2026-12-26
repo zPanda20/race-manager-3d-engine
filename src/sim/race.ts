@@ -239,7 +239,7 @@ export class Race<X = any, S = any> {
   private leaderIdx = 0;
   private leadCandidate = 0;
   private leadSince = 0;
-  private readonly aim: DriveTarget = { v: 0, d: 0, follow: true };
+  private readonly aim: DriveTarget = { v: 0, d: 0, follow: true, lean: null };
 
   constructor(ctx: RaceContext, setup: RaceSetup, opts: RaceOptions = {}) {
     const { track } = ctx;
@@ -331,6 +331,7 @@ export class Race<X = any, S = any> {
         mistakeLoss: 0,
         mistakeWide: 0,
         stuckTimer: 0,
+        leanOn: -1,
         damage: 0,
         puncture: false,
         engine: false,
@@ -431,7 +432,10 @@ export class Race<X = any, S = any> {
     if (this.tick === Math.round(this.startTime / dt)) this.lightsOut();
     if (this.tick % TICK_RATE === 0) (this.rules.failures ?? defaultFailures)(this);
 
-    for (const c of this.cars) if (c.state === 'drive') this.decide(c, dt);
+    for (const c of this.cars) {
+      if (c.state === 'drive') this.decide(c, dt);
+      else c.leanOn = -1;
+    }
     for (const c of this.cars) this.control(c, dt);
     const contacts = this.physicsStep(dt);
     for (const c of this.cars) this.readBack(c, dt);
@@ -640,11 +644,15 @@ export class Race<X = any, S = any> {
       aim.v = vT;
       aim.d = dTarget;
       aim.follow = follow;
+      aim.lean = null;
       this.rules.drive(this, c, aim);
       vT = aim.v;
       dTarget = aim.d;
       follow = aim.follow;
     }
+    const lean = this.aim.lean;
+    c.leanOn = lean?.car ?? -1;
+    let leanTo: number | null = null;
 
     // Car ahead in my lane; cars alongside.
     const elbows = c.style === 'elbows';
@@ -664,7 +672,9 @@ export class Race<X = any, S = any> {
       const along = rx * c.tx + rz * c.tz;
       const across = rx * -c.tz + rz * c.tx;
       const blocking = o.state !== 'drive' ? carWidth + 0.9 : carWidth + 0.25;
-      if (along > 0 && along < aheadAlong && Math.abs(across) < blocking) {
+      const pushing =
+        (c.leanOn === o.idx || o.leanOn === c.idx) && o.path === c.path && o.state === 'drive' && c.waitT === NOT_WAITING && o.waitT === NOT_WAITING && Math.abs(along) < carLength && Math.abs(across) >= carWidth - 0.3;
+      if (along > 0 && along < aheadAlong && Math.abs(across) < blocking && !pushing) {
         ahead = o;
         aheadAlong = along;
         aheadAcross = across;
@@ -672,6 +682,10 @@ export class Race<X = any, S = any> {
       if (along < 0 && along > -12 && Math.abs(across) < 3 && o.passSide !== 0 && o.passTarget === c.idx) behindClose = o;
       // Alongside: don't steer into them (elbows-out drivers squeeze a little).
       const margin = elbows ? -0.15 : clean ? 0.6 : 0.3;
+      if (pushing && lean && c.leanOn === o.idx) {
+        leanTo = c.d + across - Math.sign(across) * (carWidth - lean.by);
+        continue;
+      }
       if (Math.abs(along) < carLength + 1.2 && Math.abs(across) >= carWidth - 0.2 && Math.abs(across) < 5) {
         if (across > 0) rightLimit = Math.min(rightLimit, c.d + across - carWidth - margin);
         else leftLimit = Math.max(leftLimit, c.d + across + carWidth + margin);
@@ -784,7 +798,12 @@ export class Race<X = any, S = any> {
       }
     }
 
-    c.boxed = leftLimit > -Infinity || rightLimit < Infinity;
+    if (leanTo !== null) {
+      dTarget = clamp(leanTo, -hw, hw);
+      follow = false;
+    }
+
+    c.boxed = leanTo !== null || leftLimit > -Infinity || rightLimit < Infinity;
     if (leftLimit <= rightLimit) {
       const free = dTarget;
       dTarget = clamp(dTarget, leftLimit, rightLimit);

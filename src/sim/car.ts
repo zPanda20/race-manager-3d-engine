@@ -72,6 +72,8 @@ export interface Car<X = any> {
   /** How far past the road's edge this mistake takes it (m). 0: it stays on the road. Only with `runoff` rules. */
   mistakeWide: number;
   stuckTimer: number;
+  /** The car its rules asked it to lean on, even if that one is out of reach. -1: none. */
+  leanOn: number;
   // Damage and failures.
   damage: number;
   puncture: boolean;
