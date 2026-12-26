@@ -40,15 +40,6 @@
     },
     "./package.json": "./package.json"
   },
-  "scripts": {
-    "clean": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\"",
-    "build": "npm run clean && tsc -p tsconfig.core.json && tsc -p tsconfig.render.json",
-    "typecheck": "tsc -p tsconfig.test.json",
-    "test": "node --import tsx --test \"test/*.test.ts\"",
-    "market-check": "node --import tsx scripts/market-check.ts",
-    "demo": "vite demo",
-    "build:demo": "vite build demo"
-  },
   "dependencies": {
     "@dimforge/rapier3d-compat": "0.21.0"
   },
@@ -59,13 +50,5 @@
     "three": {
       "optional": true
     }
-  },
-  "devDependencies": {
-    "@types/node": "^26.6.12",
-    "@types/three": "^0.187.0",
-    "three": "^0.188.0",
-    "tsx": "^4.23.16",
-    "typescript": "^7.1.2",
-    "vite": "^8.4.5"
   }
 }
