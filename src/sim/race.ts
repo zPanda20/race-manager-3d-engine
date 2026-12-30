@@ -359,6 +359,7 @@ export class Race<X = any, S = any> {
         ffT: 0,
         ff: 0,
         follow: true,
+        company: false,
         ffW: 0,
         boxed: false,
         x: slot.x,
@@ -754,6 +755,7 @@ export class Race<X = any, S = any> {
     let behindClose: Car | null = null;
     let rightLimit = Infinity;
     let leftLimit = -Infinity;
+    let company = false;
     for (const o of this.cars) {
       if (o === c || !this.racing(o) || c.finished || c.phaseT > 0 || this.apart(c, o)) continue;
       const rx = o.x - c.x;
@@ -761,6 +763,7 @@ export class Race<X = any, S = any> {
       if (rx * rx + rz * rz > 45 * 45) continue;
       const along = rx * c.tx + rz * c.tz;
       const across = rx * -c.tz + rz * c.tx;
+      if (Math.abs(along) < carLength * 2.5 && Math.abs(across) < carWidth + 2.5) company = true;
       const blocking = o.state !== 'drive' ? carWidth + 0.9 : carWidth + 0.25;
       const pushing =
         (c.leanOn === o.idx || o.leanOn === c.idx) && o.path === c.path && o.state === 'drive' && c.waitT === NOT_WAITING && o.waitT === NOT_WAITING && Math.abs(along) < carLength && Math.abs(across) >= carWidth - 0.3;
@@ -903,6 +906,7 @@ export class Race<X = any, S = any> {
     c.dT = dTarget;
     c.ffT = (line.slope[c.i] * c.v) / Math.max(0.3, 1 - path.ks[c.i] * c.d);
     c.follow = follow;
+    c.company = company;
   }
 
   /** Will a car come past this place on the lap within `seconds`? */
@@ -1032,7 +1036,9 @@ export class Race<X = any, S = any> {
       c.ffW = c.follow ? Math.min(1, c.ffW + 2.5 * dt) : Math.max(0, c.ffW - 5 * dt);
       // The line's move across the road changes this fast at most (m/s²). With `lines.commit`, what the road's own bend
       // adds doesn't count: a car going straight on through a bend moves across the road, but it isn't steering.
-      const ffRate = (45 + (this.rules.lines?.commit ? c.v * c.v * Math.abs(path.ks[c.i]) : 0)) * dt;
+      // `lines.commit` is for a car with the road to itself: beside or right behind another, a driver is as careful as ever.
+      const commit = this.rules.lines?.commit === true && !c.company;
+      const ffRate = (45 + (commit ? c.v * c.v * Math.abs(path.ks[c.i]) : 0)) * dt;
       const ffStep = clamp(c.ffT * c.ffW - c.ff, -ffRate, ffRate);
       c.ff += ffStep;
       // Off the road there is less grip to steer with.
@@ -1047,7 +1053,7 @@ export class Race<X = any, S = any> {
         const side = Math.sign(want);
         // With `lines.commit`, only a car that is nearer the edge than where it is going: one on its line turns in and runs out as the line does.
         // A pass, a defence or a mistake is not the line: there the driver takes care as ever.
-        const beside = !this.rules.lines?.commit || !c.follow || c.mistakeTimer > 0 || side * (c.d - dT) > COMMIT_SLACK;
+        const beside = !commit || !c.follow || c.mistakeTimer > 0 || side * (c.d - dT) > COMMIT_SLACK;
         if (beside && Math.abs(dT) <= edge && side * c.d > 0) want = side * Math.min(Math.abs(want), Math.max(0, EDGE_CARE * (edge - Math.abs(c.d))));
       }
       // Tyres hold a shove back harder than a driver moves over.
