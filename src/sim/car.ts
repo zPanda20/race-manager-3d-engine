@@ -97,6 +97,8 @@ export interface Car<X = any> {
   ff: number;
   /** Following the line (not passing, lining up for a branch or squeezed). */
   follow: boolean;
+  /** Another car is beside it or within a few lengths ahead or behind. */
+  company: boolean;
   /** 0..1: how much of ffT is used. Eases in when the car goes back to its line. */
   ffW: number;
   /** Another car is alongside (less room to hang the tail out). */
