@@ -40,6 +40,40 @@ export interface SetupContext {
 
 export type DrivingStyle = 'clean' | 'balanced' | 'elbows';
 
+/**
+ * Fuel on board. `vehicle.mass` is the car without fuel. A heavy car accelerates less, and corners slower: its
+ * tyres carry more, and its downforce (`vehicle.downforce`) is worth less beside its weight. The fuel left is
+ * `car.fuel` (kg), which the rules may change (a refuelling stop). An empty tank changes nothing by itself:
+ * what happens then is for the rules.
+ */
+export interface FuelRules {
+  /** Fuel at the start (kg), for a car whose `setupCar` gives none. */
+  load: number;
+  /** Burnt per second at full throttle by a car with `burn` 1 (kg). Nothing while braking; in a tow a car needs less. */
+  burn: number;
+  /** Grip the tyres lose per share of extra weight. Default 0.1: 10% more weight, 1% less grip. */
+  tyres?: number;
+  /** Multiplies the whole effect of the weight on pace. Default 1, which is about what physics says. */
+  effect?: number;
+}
+
+/** See `RulesPlugin.tow`. Only on the lap's straights, between cars on the road. */
+export interface TowRules {
+  /** Extra top speed right behind a car at full speed, both with `aero` 1. 0.1 is 10%. It is multiplied by both cars' `aero`. */
+  strength: number;
+  /** How much stronger it is the faster the car ahead goes. 1: half the speed, half the tow. 2: a quarter. A whole number. Default 2. */
+  speedPower?: number;
+  /** How far behind it reaches (seconds). Default 2. */
+  reach?: number;
+  /** It fades slowly up to this far behind (seconds, default half of `reach`), where `atKnee` of it is left (default 0.5), and steeply from there on. */
+  knee?: number;
+  atKnee?: number;
+  /** How far to the side it reaches (m). Default 3. */
+  width?: number;
+  /** How long a car keeps its tow after pulling out to pass (seconds). Default 2.5. This is the slingshot. */
+  fade?: number;
+}
+
 /** What a plug-in says about a car before the start. */
 export interface CarSetup<X = any> {
   /** Pace multiplier per surface, around 1. */
@@ -54,6 +88,13 @@ export interface CarSetup<X = any> {
   start: StartDraw;
   /** Multiplies the chance that the engine or the whole car fails, but not that of a puncture. Default 1. */
   engineRisk?: number;
+  /**
+   * How much downforce, and so drag, this car runs beside the others in the race. Default 1. With `tow` rules,
+   * the hole it leaves in the air is this much bigger, and it gains this much more in another car's.
+   */
+  aero?: number;
+  /** With `fuel` rules: the fuel it starts with (kg) and how thirsty its engine is beside the others (default 1; a bigger engine has more). */
+  fuel?: { load?: number; burn?: number };
   /** The plug-in's own state for this car. Plain JSON data. */
   ext: X;
 }
@@ -155,6 +196,13 @@ export interface RulesPlugin<X = any, S = any> {
    * Default: 1.7 m inside the edge everywhere. It changes every line, so every race: a new `version`.
    */
   lines?: LineRules;
+  /** Fuel that weighs the car down and burns off. Without it, cars weigh the same all race. */
+  fuel?: FuelRules;
+  /**
+   * The tow: the hole a car leaves in the air, which the car behind uses to slingshot past. Without it there is
+   * only `knobs.slipstream`, a fixed gain 4 to 22 m behind a car. Set that knob to 0 when you use this.
+   */
+  tow?: TowRules;
   /** Let cars leave the lap's road. Without it, the road's edges are walls. Branches always keep theirs. */
   runoff?: RunoffRules;
   /** Spins that end at a standstill and take time to recover from. Without it, cars turn round and go quickly. */

@@ -109,6 +109,8 @@ export function raceChecksum(race: Race): string {
   mix(race.rng.state());
   for (const c of race.cars) {
     for (const v of [c.x, c.z, c.yaw, c.vx, c.vz, c.yawRate, c.s, c.d, c.v, c.lap, c.damage, c.penalty, c.progress, c.drift]) mix(v);
+    if (race.rules.fuel) mix(c.fuel);
+    if (race.rules.tow) mix(c.tow);
     text(`${c.path}/${c.state}/${JSON.stringify(c.ext)}`);
   }
   text(JSON.stringify(race.state) ?? '');
