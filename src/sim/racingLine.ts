@@ -60,7 +60,7 @@ export interface LineRules {
 }
 
 /** Keep the line this far from the road edge (m), unless the rules say otherwise. */
-const EDGE_MARGIN = 1.7;
+export const EDGE_MARGIN = 1.7;
 /** The margin changes by this much per metre of road at most (m/m), where a kerb starts or ends. */
 const MARGIN_RAMP = 0.04;
 

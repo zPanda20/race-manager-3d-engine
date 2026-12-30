@@ -25,7 +25,7 @@ import type { Car } from './car.ts';
 import { CommandQueue, type Command, type LoggedCommand, type RejectedCommand } from './commands.ts';
 import { defaultBarrier, defaultContact, defaultFailures } from './incidents.ts';
 import { PhysicsWorld } from './physics.ts';
-import { buildLines, withGrip, REJOIN_LENGTH, type RacingLine, type TrackLines } from './racingLine.ts';
+import { buildLines, withGrip, EDGE_MARGIN, REJOIN_LENGTH, type RacingLine, type TrackLines } from './racingLine.ts';
 import { G, bankAt, sidePull, tyreLoad } from './slopes.ts';
 import { defaultSlip, type BranchRules, type DriveTarget, type RulesPlugin } from './rules.ts';
 import {
@@ -900,6 +900,15 @@ export class Race<X = any, S = any> {
     if (leftLimit <= rightLimit) {
       const free = dTarget;
       dTarget = clamp(dTarget, leftLimit, rightLimit);
+      if (dTarget !== free) follow = false;
+    }
+    // Beside another car a driver leaves the kerbs alone: the road is as wide as it was without them.
+    const kerbs = this.rules.lines?.kerbs;
+    if (company && kerbs && leanTo === null) {
+      const usual = Math.max(0, path.halves[c.i] - (this.rules.lines?.edgeMargin ?? EDGE_MARGIN));
+      const free = dTarget;
+      // A car already out on a kerb stays there rather than squeeze the car inside it.
+      dTarget = clamp(dTarget, Math.min(-usual, c.d), Math.max(usual, c.d));
       if (dTarget !== free) follow = false;
     }
     c.vT = Math.max(0, vT);

@@ -21,7 +21,7 @@ This is the contract games code against. If something isn't described here, it m
 
 ```json
 "dependencies": {
-  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.8.1"
+  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.8.2"
 }
 ```
 
@@ -362,6 +362,7 @@ const lines: LineRules = {
 
 - `kerbs` needs `runoff`, which says where the barriers stand. It counts on the lap only, and never beside a wall: there the line keeps `edgeMargin`. Half the car's width minus `margin` is how far its outer wheels go past the white line, so draw your kerbs at least that wide.
 - `commit` is what makes cars hit their apexes. Without it, a driver closes on the road's edge slowly, however the line runs, so on a line that crosses the road quickly (a chicane) the car turns in late, misses the apex and the exit kerb by up to a metre, and then corrects. It also lets the line's move across the road follow the road's own bend, so a car that goes straight on through a kink no longer overshoots. Use it with `kerbs`: lines that near the edge can't be followed without it. It only counts for a car with the road to itself: beside another car, or within a few lengths of one, a driver is as careful near the edge as ever (`car.company`).
+- With `kerbs`, a car that has another car near it keeps to the road as it was without them (`edgeMargin` from each edge), unless it is already out on a kerb. Side by side, two cars need the room the kerbs would take.
 - Laps get 1 to 3% quicker with all of it on, so tune lap times again. The less room a line leaves, the more often a mistake ends on the grass: measure offs, spins and barrier hits before and after, and give `margin` more if they rise.
 - It changes every line, so every race: raise your rules' `version`. A check of your own that lines stay `edgeMargin` inside the road has to allow for the kerbs.
 
