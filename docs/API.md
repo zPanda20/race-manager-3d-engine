@@ -21,7 +21,7 @@ This is the contract games code against. If something isn't described here, it m
 
 ```json
 "dependencies": {
-  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.7.0"
+  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.8.0"
 }
 ```
 
