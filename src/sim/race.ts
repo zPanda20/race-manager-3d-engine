@@ -59,6 +59,11 @@ const SNAP_BACK = 0.6;
 const MAX_DRIFT = 0.95;
 /** How fast a car may close on the edge of the road: this much per metre left to it (1/s). */
 const EDGE_CARE = 2;
+/** With `lines.commit`: a car this far (m) to the edge's side of where it is going closes on the edge with that care again. */
+const COMMIT_SLACK = 0.25;
+/** The tow works where the road bends less than this (1/m), and carries a car that is this near its top speed. */
+const TOW_STRAIGHT = 1 / 250;
+const TOW_FLAT_OUT = 0.985;
 /** Off the road, a car moves across with this share of the usual quickness. */
 const LOOSE_STEERING = 0.6;
 /** Car.waitT: not coming back from a spin, and on the way from where it waited to the road. */
@@ -282,6 +287,13 @@ export class Race<X = any, S = any> {
         if (!(own.pace[name] > 0) || !(own.grip[name] > 0)) throw new Error(`setupCar must give a pace and a grip for "${name}"`);
       }
       const engineRisk = own.engineRisk ?? 1;
+      const aero = own.aero ?? 1;
+      if (!(aero > 0 && aero < Infinity)) throw new Error(`setupCar must give an aero above 0, not ${aero}`);
+      if (rules.fuel) {
+        const load = own.fuel?.load ?? rules.fuel.load;
+        const burn = own.fuel?.burn ?? 1;
+        if (!(load >= 0 && load < Infinity && burn >= 0 && burn < Infinity)) throw new Error(`A car's fuel load and burn must be 0 or more, not ${load} and ${burn}`);
+      }
       if (!(engineRisk >= 0 && engineRisk < Infinity)) throw new Error(`setupCar must give an engineRisk of 0 or more, not ${engineRisk}`);
       const car: Car<X> = {
         idx,
@@ -318,6 +330,10 @@ export class Race<X = any, S = any> {
         wheelspinT: own.start.wheelspin ? 1.8 : 0,
         pace: own.pace,
         lapFactor: 1,
+        aero,
+        tow: 0,
+        fuel: rules.fuel ? (own.fuel?.load ?? rules.fuel.load) : 0,
+        burn: own.fuel?.burn ?? 1,
         aggr: own.aggression,
         style: own.style,
         passSide: 0,
@@ -592,6 +608,58 @@ export class Race<X = any, S = any> {
     return f;
   }
 
+  /** With `fuel` rules: the share of its speed a car keeps here with the fuel it carries. 1 where it is flat out anyway. */
+  private fuelPace(c: Car, vCap: number): number {
+    const { tyres = 0.1, effect = 1 } = this.rules.fuel!;
+    const { mass, downforce, maxSpeed } = this.rules.vehicle;
+    const extra = c.fuel / mass;
+    const pressed = downforce * vCap * vCap;
+    // Grip beside weight: the downforce stays as it is while the weight grows, and tyres that carry more grip a little less.
+    const keeps = Math.sqrt((1 + extra + pressed) / ((1 + extra) * (1 + pressed))) * (1 - tyres * extra);
+    return 1 - effect * (1 - keeps) * clamp((1 - vCap / maxSpeed) * 10, 0, 1);
+  }
+
+  /** With `tow` rules: the car's tow from the cars ahead, and its target speed with it. */
+  private towed(c: Car, line: RacingLine, vT: number, dt: number): number {
+    const { strength, speedPower = 2, reach = 2, knee = reach / 2, atKnee = 0.5, width = 3, fade = 2.5 } = this.rules.tow!;
+    const { length, maxSpeed, accel } = this.rules.vehicle;
+    const { k, vCap, path } = line;
+    const onRoad = (o: Car) => o.path === 'main' && o.state === 'drive' && !o.finished && o.off === 0;
+    const braking = vCap[path.indexAt(c.s + 25)] < vCap[c.i] * 0.98;
+    if (!onRoad(c) || braking || Math.abs(k[c.i]) >= TOW_STRAIGHT) {
+      c.tow = 0;
+      return vT;
+    }
+    const full = strength * c.aero;
+    // Out of the hole, the tow dies away: that is what carries a car past.
+    let tow = Math.max(0, c.tow - (full * dt) / fade);
+    for (const o of this.cars) {
+      if (o === c || !onRoad(o)) continue;
+      const along = (o.s - c.s + path.length) % path.length;
+      if (along <= length / 2 || along > path.length / 2) continue;
+      const across = (o.d - c.d) / width;
+      const overlap = 1 - across * across;
+      if (overlap <= 0) continue;
+      const behind = (along - length) / Math.max(1, c.v);
+      if (behind >= reach) continue;
+      const left = behind <= knee ? 1 - ((1 - atKnee) * Math.max(0, behind)) / knee : atKnee * D.sqr((reach - behind) / (reach - knee));
+      let share = overlap * left * o.aero;
+      for (let n = 0; n < speedPower; n++) share *= Math.min(1, o.v / maxSpeed);
+      tow = Math.max(tow, full * share);
+    }
+    c.tow = tow;
+    vT *= 1 + tow;
+    // Faster than it can go by itself, flat out with no bend coming: the air slows it down, not the brakes.
+    if (c.v > vT && c.mistakeTimer <= 0) {
+      const top = maxSpeed * (c.pace[this.surface(c)] ?? 1) * this.healthFactor(c);
+      if (c.v > top * TOW_FLAT_OUT && Math.min(vCap[c.i], vCap[path.indexAt(c.s + 60)]) >= maxSpeed * TOW_FLAT_OUT) {
+        const ratio = c.v / top;
+        vT = Math.max(vT, c.v - Math.max(0.1, accel * (ratio * ratio - 1)) * dt);
+      }
+    }
+    return vT;
+  }
+
   /** Free-running target speed at the car's place: the line's cap and the driver's pace. */
   baseSpeed(c: Car): number {
     const line = this.line(c);
@@ -639,6 +707,8 @@ export class Race<X = any, S = any> {
     const path = this.pathOf(c);
     const hw = path.halfAt(c.s) - 1.1;
     let vT = this.baseSpeed(c);
+    if (this.rules.fuel) vT *= this.fuelPace(c, line.vCap[c.i]);
+    if (this.rules.tow) vT = this.towed(c, line, vT, dt);
 
     // Default: on the line, moving across the road with it.
     let dTarget = line.d[c.i];
@@ -922,7 +992,7 @@ export class Race<X = any, S = any> {
     const path = this.pathOf(c);
     const surface = this.surface(c);
     const def = this.rules.surfaces[surface];
-    const { vehicle } = this.rules;
+    const { vehicle, fuel } = this.rules;
     const grip = c.grip[surface] ?? 1;
     const { vT, dT } = c;
     const { slopes } = this.line(c);
@@ -937,21 +1007,33 @@ export class Race<X = any, S = any> {
     } else if (c.air) {
       // Keep the speed.
     } else if (c.v < vT) {
-      const top = vehicle.maxSpeed * (c.pace[surface] ?? 1) * this.healthFactor(c);
+      const top = vehicle.maxSpeed * (c.pace[surface] ?? 1) * this.healthFactor(c) * (1 + c.tow);
       // Past its top speed, on a descent or just after one, drag slows the car down.
       const drag = slopes ? D.sqr(c.v / top) : Math.min(1, D.sqr(c.v / top));
       let a = vehicle.accel * (1 - drag) * def.accel * (1 - 0.7 * (1 - grip));
+      if (fuel) {
+        a /= 1 + ((fuel.effect ?? 1) * c.fuel) / vehicle.mass;
+        c.fuel = Math.max(0, c.fuel - fuel.burn * c.burn * dt);
+      }
       if (this.t < this.startTime + 4) a *= c.launch;
       if (c.wheelspinT > 0 && this.t > this.startTime) c.wheelspinT -= dt;
       c.v = clamp(c.v + (a - pull) * dt, 0, vT);
     } else {
+      // Holding its speed takes as much throttle as the air takes away. Slowing down takes none.
+      if (fuel && c.v - vT < 0.05) {
+        const top = vehicle.maxSpeed * (c.pace[surface] ?? 1) * this.healthFactor(c) * (1 + c.tow);
+        c.fuel = Math.max(0, c.fuel - fuel.burn * c.burn * Math.min(1, D.sqr(c.v / top)) * dt);
+      }
       c.v = Math.max(vT, c.v - def.brake * grip * 1.15 * dt * tyreLoad(vehicle, c.v * c.v, slopes, c.i) - pull * dt);
     }
 
     // Lateral.
     if (!c.air && !held) {
       c.ffW = c.follow ? Math.min(1, c.ffW + 2.5 * dt) : Math.max(0, c.ffW - 5 * dt);
-      const ffStep = clamp(c.ffT * c.ffW - c.ff, -45 * dt, 45 * dt);
+      // The line's move across the road changes this fast at most (m/s²). With `lines.commit`, what the road's own bend
+      // adds doesn't count: a car going straight on through a bend moves across the road, but it isn't steering.
+      const ffRate = (45 + (this.rules.lines?.commit ? c.v * c.v * Math.abs(path.ks[c.i]) : 0)) * dt;
+      const ffStep = clamp(c.ffT * c.ffW - c.ff, -ffRate, ffRate);
       c.ff += ffStep;
       // Off the road there is less grip to steer with.
       const hold = c.off > 0 ? LOOSE_STEERING : 1;
@@ -963,7 +1045,10 @@ export class Race<X = any, S = any> {
         // say one that held its side out of the pits. Its driver sees the edge coming.
         const edge = path.halfAt(c.s) - vehicle.width / 2;
         const side = Math.sign(want);
-        if (Math.abs(dT) <= edge && side * c.d > 0) want = side * Math.min(Math.abs(want), Math.max(0, EDGE_CARE * (edge - Math.abs(c.d))));
+        // With `lines.commit`, only a car that is nearer the edge than where it is going: one on its line turns in and runs out as the line does.
+        // A pass, a defence or a mistake is not the line: there the driver takes care as ever.
+        const beside = !this.rules.lines?.commit || !c.follow || c.mistakeTimer > 0 || side * (c.d - dT) > COMMIT_SLACK;
+        if (beside && Math.abs(dT) <= edge && side * c.d > 0) want = side * Math.min(Math.abs(want), Math.max(0, EDGE_CARE * (edge - Math.abs(c.d))));
       }
       // Tyres hold a shove back harder than a driver moves over.
       const maxStep = (c.dDot * (want - c.dDot) < 0 ? 10 : 7) * hold * dt + Math.abs(ffStep);

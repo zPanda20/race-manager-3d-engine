@@ -10,6 +10,7 @@ import type { TrackPath } from '../track/trackPath.ts';
 import type { PathId } from '../track/trackTypes.ts';
 import type { SurfaceDef, SurfaceGrip, VehicleDef } from './types.ts';
 import { G, bankAt, joinSlopes, measureSlopes, sidePull, tyreLoad, type Slopes } from './slopes.ts';
+import { barriersOf, type RunoffWidth } from '../track/runoff.ts';
 import * as D from '../math/dmath.ts';
 
 /** What the lines are worked out for: the car and the surfaces it drives on. */
@@ -18,10 +19,50 @@ export interface LineModel {
   surfaces: Record<string, SurfaceDef>;
   /** Hills and banking count. See RulesPlugin. */
   slopes?: boolean;
+  /** How much of the road the line uses. See RulesPlugin. */
+  lines?: LineRules;
+  /** Where the barriers stand, for `lines.kerbs`. See RulesPlugin. */
+  runoff?: { width: RunoffWidth };
 }
 
-/** Keep the line this far from the road edge (m). */
+/**
+ * How much of the road the racing line uses. Without it the line keeps a car's
+ * centre 1.7 m inside the road's edge everywhere.
+ */
+export interface LineRules {
+  /** Keep the middle of the car this far inside the road's edge (m). Default 1.7. Half the car's width puts its wheels on the edge. */
+  edgeMargin?: number;
+  /**
+   * Let the line run over the kerbs of the lap where there is room beside the road, but not beside a wall. Needs
+   * `runoff`, which says where the barriers are; without it every edge is a wall. Branches keep `edgeMargin`.
+   */
+  kerbs?: {
+    /**
+     * Where there is a kerb, the middle of the car comes this close to the road's edge (m). Less than half the
+     * car's width puts the outer wheels on the kerb. Keep it above minus `runoff.kerb`, or the car counts as off the road.
+     */
+    margin: number;
+    /** A barrier nearer the road's edge than this (m) is a wall: no kerb there. */
+    room: number;
+  };
+  /**
+   * Look for the line in finer steps too, which finds the short cuts through tight chicanes: about half a percent
+   * of a lap, for twice the time to build the lines (about a second per km).
+   */
+  fine?: boolean;
+  /**
+   * A car on its line follows it right to the road's edge. Without this, drivers close on an edge with care, at
+   * no more than twice the room left per second: on a line that crosses the road quickly, as into and through a
+   * chicane, they turn in late, stay up to a metre short of the apex and of the exit kerb, and lose speed for
+   * being off the line. A car that is beside its line, nearer the edge, still takes that care.
+   */
+  commit?: boolean;
+}
+
+/** Keep the line this far from the road edge (m), unless the rules say otherwise. */
 const EDGE_MARGIN = 1.7;
+/** The margin changes by this much per metre of road at most (m/m), where a kerb starts or ends. */
+const MARGIN_RAMP = 0.04;
 
 /** A stretch of road to find a line along: a route, or one route running on into another. */
 interface Road {
@@ -140,6 +181,8 @@ function smoothLine(path: Road): Float64Array {
 /** Half-widths (m) and first step (m) of the nudges that fine-tune the line. */
 const NUDGE_WIDTHS = [16, 30, 50];
 const NUDGE_STEP = 1.6;
+/** With `lines.fine`. */
+const FINE_WIDTHS = [8, 16, 30, 50];
 
 /**
  * The quickest line along a road. Starts from the smoothest line, then nudges
@@ -151,7 +194,7 @@ function quickestLine(model: LineModel, road: Road): Float64Array {
   let bestT = timeAlong(model, road, best);
   const n = road.count;
   for (let step = NUDGE_STEP; step > 0.1; step /= 2) {
-    for (const half of NUDGE_WIDTHS) {
+    for (const half of model.lines?.fine ? FINE_WIDTHS : NUDGE_WIDTHS) {
       // An open road's ends stay as they are: other roads carry on from there.
       const margin = road.closed ? 0 : half;
       for (let c = margin; c < n - margin; c += half / 2) {
@@ -180,7 +223,31 @@ function roadOf(model: LineModel, track: Track, pathId: PathId, slopes = model.s
   const path = track.paths[pathId];
   const { closed, count, xs, zs, txs, tzs } = path;
   const surface = Array.from(path.ss, (s) => track.surfaceAt(pathId, s));
-  return { closed, count, xs, zs, txs, tzs, surface, lo: path.halves.map((half) => EDGE_MARGIN - half), hi: path.halves.map((half) => half - EDGE_MARGIN), slopes };
+  const { left, right } = margins(model, track, pathId);
+  return { closed, count, xs, zs, txs, tzs, surface, lo: path.halves.map((half, i) => (left ? left[i] : EDGE_MARGIN) - half), hi: path.halves.map((half, i) => half - (right ? right[i] : EDGE_MARGIN)), slopes };
+}
+
+/** How far inside each edge the line stays, per sample. Null: EDGE_MARGIN everywhere. */
+function margins(model: LineModel, track: Track, pathId: PathId): { left: Float64Array | null; right: Float64Array | null } {
+  const rules = model.lines;
+  if (!rules) return { left: null, right: null };
+  const path = track.paths[pathId];
+  const n = path.count;
+  const usual = rules.edgeMargin ?? EDGE_MARGIN;
+  const side = (beside: Float64Array | null) => {
+    const m = new Float64Array(n).fill(usual);
+    if (!beside || !rules.kerbs || rules.kerbs.margin >= usual) return m;
+    for (let i = 0; i < n; i++) if (beside[i] - path.halves[i] >= rules.kerbs.room) m[i] = rules.kerbs.margin;
+    // Leave a kerb gradually, and well before the wall that ends it.
+    const step = MARGIN_RAMP * (path.length / n);
+    for (let pass = 0; pass < (path.closed ? 2 : 1); pass++) {
+      for (let i = 1; i < n + (path.closed ? 1 : 0); i++) m[i % n] = Math.min(usual, Math.max(m[i % n], m[i - 1] - step));
+      for (let i = n - 2 + (path.closed ? 1 : 0); i >= 0; i--) m[i] = Math.min(usual, Math.max(m[i], m[(i + 1) % n] - step));
+    }
+    return m;
+  };
+  const barriers = pathId === 'main' && rules.kerbs && model.runoff ? barriersOf(track, model.runoff.width) : null;
+  return { left: side(barriers && barriers.left), right: side(barriers && barriers.right) };
 }
 
 /** The racing line for a route on its own. */

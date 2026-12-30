@@ -55,6 +55,13 @@ export interface Car<X = any> {
   /** Pace multiplier per surface. */
   pace: Record<string, number>;
   lapFactor: number;
+  /** See CarSetup.aero. */
+  aero: number;
+  /** With `tow` rules: the share of top speed it gains from the cars ahead right now. Otherwise 0. */
+  tow: number;
+  /** With `fuel` rules: the fuel on board (kg), which the rules may change, and how thirsty the engine is. */
+  fuel: number;
+  burn: number;
   /** 0-100. */
   aggr: number;
   /** How much room it leaves others. */

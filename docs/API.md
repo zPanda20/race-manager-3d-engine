@@ -21,7 +21,7 @@ This is the contract games code against. If something isn't described here, it m
 
 ```json
 "dependencies": {
-  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.7.0"
+  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.8.0"
 }
 ```
 
@@ -293,6 +293,9 @@ export const openWheel: RulesPlugin<MyCar, { safetyCar: boolean }> = {
 | A pit stop | In `drive`, brake with `race.brakingSpeed(car, distance)` down to 0. Set `car.parked = true` while it stands, or the engine takes it for a jam |
 | Hills and banking that change speed and grip | `slopes: true`. See below |
 | Cars that leave the road and come back | `runoff`. See below |
+| Racing lines that use the kerbs and more of the road | `lines`. See below |
+| Fuel that weighs the car down and burns off | `fuel`. See below |
+| A tow that lets the car behind slingshot past | `tow`. See below |
 | Spins that cost time | `recovery`. See below |
 | Asking again after a late call | `race.planBranch(car, null)` and `delete car.branchDecided.pit` |
 | No overtaking | `mayPass` |
@@ -345,6 +348,46 @@ const recovery: RecoveryRules = {
 - With `runoff`, cars also hold their line in fast bends. Without it, a small drift towards the outside is left as it always was, held by the edge of the road, so that older games' races don't change.
 
 `runoff` and `recovery` are separate, and both are off by default. Change your rules' `version` when you switch them on.
+
+**Racing lines, kerbs and the road's edge.** By default a racing line keeps the middle of the car 1.7 m inside the road's edge, everywhere. `lines` changes that. It is off by default, and without it every line and every race is as before.
+
+```ts
+const lines: LineRules = {
+  edgeMargin: 1.7,                  // m from the edge, where there is a wall or no kerb. The default
+  kerbs: { margin: 0.8, room: 3 },  // where the barrier is at least `room` m from the edge: this near the edge
+  commit: true,                     // a car on its line follows it right to the edge
+  fine: true,                       // a finer search for the line: about 0.5% of a lap, and twice the time to build it
+};
+```
+
+- `kerbs` needs `runoff`, which says where the barriers stand. It counts on the lap only, and never beside a wall: there the line keeps `edgeMargin`. Half the car's width minus `margin` is how far its outer wheels go past the white line, so draw your kerbs at least that wide.
+- `commit` is what makes cars hit their apexes. Without it, a driver closes on the road's edge slowly, however the line runs, so on a line that crosses the road quickly (a chicane) the car turns in late, misses the apex and the exit kerb by up to a metre, and then corrects. It also lets the line's move across the road follow the road's own bend, so a car that goes straight on through a kink no longer overshoots. Use it with `kerbs`: lines that near the edge can't be followed without it.
+- Laps get 1 to 3% quicker with all of it on, so tune lap times again. The less room a line leaves, the more often a mistake ends on the grass: measure offs, spins and barrier hits before and after, and give `margin` more if they rise.
+- It changes every line, so every race: raise your rules' `version`. A check of your own that lines stay `edgeMargin` inside the road has to allow for the kerbs.
+
+**Fuel weight.** With `fuel`, a car carries fuel that burns off. `vehicle.mass` is then the car without fuel.
+
+```ts
+const fuel: FuelRules = { load: 60, burn: 0.045 }; // kg at the start, and kg per second at full throttle
+// per car, in setupCar: fuel: { load: 75, burn: 1.2 }   a bigger engine burns 20% more
+```
+
+- A heavy car accelerates less and corners slower: its tyres carry more (`tyres`, default 0.1: 10% more weight, 1% less grip), and its downforce is worth less beside its weight. Top speed doesn't change. With the numbers above, a 900 kg prototype loses about 0.024 s per kg on a 93 s lap. `effect` multiplies all of it.
+- Burning takes throttle: nothing while braking, the full rate while accelerating, and as much as the air takes away while holding a speed. So a lap of slow corners burns less than a lap of straights, and a car in a tow burns less than the one that leads.
+- `car.fuel` is what is left (kg). Your rules may change it (a refuelling stop) and read it (lift and coast, a strategy call). An empty tank changes nothing by itself: what happens then is for your rules.
+- Compare cars with solo laps at the same fuel, never in one race.
+
+**The tow.** `knobs.slipstream` is a fixed gain 4 to 22 m behind a car. `tow` is the real thing: a hole in the air that reaches up to `reach` seconds back, is strongest right behind a fast car, and fades to the side. Set `knobs.slipstream` to 0 when you use it.
+
+```ts
+const tow: TowRules = { strength: 0.1 }; // 10% more top speed right behind a car at full speed
+// per car, in setupCar: aero: 1.3   a high downforce car: its hole is 30% bigger, and it gains 30% more in another's
+```
+
+- **The slingshot:** a car that pulls out keeps its tow for `fade` seconds (2.5 by default) while it dies away, and above its own top speed the air slows it, not the brakes. That carries it alongside and past. Two equal cars swap places on a long straight from a `strength` of about 0.1.
+- A car's tow is `strength` × its own `aero` × the `aero` of the car ahead × how well it sits in the hole. `car.tow` is that share, for your rules and your screen.
+- It works on the lap's straights only, between cars that are on the road, and ends where braking begins.
+- Both `fuel` and `tow` are off by default, and then nothing changes. Switched on, they are part of `raceChecksum`. Raise your rules' `version` when you switch one on.
 
 **Leaning.** Drivers keep clear of a car beside them, so they don't push. In `drive`, `target.lean = { car, by }` makes one push another that is alongside: it steers for a place `by` metres inside it, and the bodies touch and shove.
 
