@@ -1046,7 +1046,8 @@ export class Race<X = any, S = any> {
         const edge = path.halfAt(c.s) - vehicle.width / 2;
         const side = Math.sign(want);
         // With `lines.commit`, only a car that is nearer the edge than where it is going: one on its line turns in and runs out as the line does.
-        const beside = !this.rules.lines?.commit || side * (c.d - dT) > COMMIT_SLACK;
+        // A pass, a defence or a mistake is not the line: there the driver takes care as ever.
+        const beside = !this.rules.lines?.commit || !c.follow || c.mistakeTimer > 0 || side * (c.d - dT) > COMMIT_SLACK;
         if (beside && Math.abs(dT) <= edge && side * c.d > 0) want = side * Math.min(Math.abs(want), Math.max(0, EDGE_CARE * (edge - Math.abs(c.d))));
       }
       // Tyres hold a shove back harder than a driver moves over.
