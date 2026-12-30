@@ -12,6 +12,7 @@
 import type { Car } from './car.ts';
 import type { Command } from './commands.ts';
 import type { BarrierInfo, ContactInfo, Race } from './race.ts';
+import type { LineRules } from './racingLine.ts';
 import type { Entry, RaceKnobs, RaceSetup, SlipFactors, SurfaceDef, SurfaceGrip, VehicleDef } from './types.ts';
 import type { RunoffWidth } from '../track/runoff.ts';
 import type { Track } from '../track/track.ts';
@@ -149,6 +150,11 @@ export interface RulesPlugin<X = any, S = any> {
    * with jumps (ridges), whose take-off the rules handle themselves.
    */
   slopes?: boolean;
+  /**
+   * How much of the road the racing lines use: how near the edge they go, and whether they run over the kerbs.
+   * Default: 1.7 m inside the edge everywhere. It changes every line, so every race: a new `version`.
+   */
+  lines?: LineRules;
   /** Let cars leave the lap's road. Without it, the road's edges are walls. Branches always keep theirs. */
   runoff?: RunoffRules;
   /** Spins that end at a standstill and take time to recover from. Without it, cars turn round and go quickly. */

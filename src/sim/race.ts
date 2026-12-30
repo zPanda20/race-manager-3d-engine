@@ -59,6 +59,8 @@ const SNAP_BACK = 0.6;
 const MAX_DRIFT = 0.95;
 /** How fast a car may close on the edge of the road: this much per metre left to it (1/s). */
 const EDGE_CARE = 2;
+/** With `lines.commit`: a car this far (m) to the edge's side of where it is going closes on the edge with that care again. */
+const COMMIT_SLACK = 0.25;
 /** Off the road, a car moves across with this share of the usual quickness. */
 const LOOSE_STEERING = 0.6;
 /** Car.waitT: not coming back from a spin, and on the way from where it waited to the road. */
@@ -951,7 +953,10 @@ export class Race<X = any, S = any> {
     // Lateral.
     if (!c.air && !held) {
       c.ffW = c.follow ? Math.min(1, c.ffW + 2.5 * dt) : Math.max(0, c.ffW - 5 * dt);
-      const ffStep = clamp(c.ffT * c.ffW - c.ff, -45 * dt, 45 * dt);
+      // The line's move across the road changes this fast at most (m/s²). With `lines.commit`, what the road's own bend
+      // adds doesn't count: a car going straight on through a bend moves across the road, but it isn't steering.
+      const ffRate = (45 + (this.rules.lines?.commit ? c.v * c.v * Math.abs(path.ks[c.i]) : 0)) * dt;
+      const ffStep = clamp(c.ffT * c.ffW - c.ff, -ffRate, ffRate);
       c.ff += ffStep;
       // Off the road there is less grip to steer with.
       const hold = c.off > 0 ? LOOSE_STEERING : 1;
@@ -963,7 +968,9 @@ export class Race<X = any, S = any> {
         // say one that held its side out of the pits. Its driver sees the edge coming.
         const edge = path.halfAt(c.s) - vehicle.width / 2;
         const side = Math.sign(want);
-        if (Math.abs(dT) <= edge && side * c.d > 0) want = side * Math.min(Math.abs(want), Math.max(0, EDGE_CARE * (edge - Math.abs(c.d))));
+        // With `lines.commit`, only a car that is nearer the edge than where it is going: one on its line turns in and runs out as the line does.
+        const beside = !this.rules.lines?.commit || side * (c.d - dT) > COMMIT_SLACK;
+        if (beside && Math.abs(dT) <= edge && side * c.d > 0) want = side * Math.min(Math.abs(want), Math.max(0, EDGE_CARE * (edge - Math.abs(c.d))));
       }
       // Tyres hold a shove back harder than a driver moves over.
       const maxStep = (c.dDot * (want - c.dDot) < 0 ? 10 : 7) * hold * dt + Math.abs(ffStep);
