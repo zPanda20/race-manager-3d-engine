@@ -11,7 +11,7 @@ export * from './sim/types.ts';
 export type { Car, CarState } from './sim/car.ts';
 export { ENGINE_VERSION, type Command, type LoggedCommand, type RaceRecord, type RejectedCommand } from './sim/commands.ts';
 export { initPhysics } from './sim/physics.ts';
-export { REJOIN_LENGTH, buildLines, type Corner, type LineModel, type LineRules, type RacingLine, type TrackLines } from './sim/racingLine.ts';
+export { REJOIN_LENGTH, buildLines, type Corner, type LineBook, type LineModel, type LineRules, type RacingLine, type TrackLines } from './sim/racingLine.ts';
 export * from './sim/rules.ts';
 export { defaultBarrier, defaultContact, defaultFailures } from './sim/incidents.ts';
 export { FRAME_TICKS, Race, TICK, TICK_RATE, createRaceContext, type BarrierInfo, type ContactInfo, type RaceContext, type RaceOptions } from './sim/race.ts';

@@ -25,7 +25,7 @@ import type { Car } from './car.ts';
 import { CommandQueue, type Command, type LoggedCommand, type RejectedCommand } from './commands.ts';
 import { defaultBarrier, defaultContact, defaultFailures } from './incidents.ts';
 import { PhysicsWorld } from './physics.ts';
-import { buildLines, withGrip, EDGE_MARGIN, REJOIN_LENGTH, type RacingLine, type TrackLines } from './racingLine.ts';
+import { buildLines, withGrip, EDGE_MARGIN, REJOIN_LENGTH, type LineBook, type RacingLine, type TrackLines } from './racingLine.ts';
 import { G, bankAt, sidePull, tyreLoad } from './slopes.ts';
 import { defaultSlip, type BranchRules, type DriveTarget, type RulesPlugin } from './rules.ts';
 import {
@@ -93,9 +93,9 @@ export interface RaceOptions {
   frames?: 'all' | 'latest' | 'none';
 }
 
-/** Racing lines are the slow part of setup (about half a second per km): build a context once per track and rules, and reuse it. */
-export function createRaceContext<X, S>(track: Track, rules: RulesPlugin<X, S>): RaceContext {
-  return { track, rules, ...buildLines(rules, track), slower: new Map() };
+/** Racing lines are the slow part of setup (about half a second per km): build a context once per track and rules, and reuse it. Or give it a `book` with the lines worked out before. */
+export function createRaceContext<X, S>(track: Track, rules: RulesPlugin<X, S>, book?: LineBook): RaceContext {
+  return { track, rules, ...buildLines(rules, track, book), slower: new Map() };
 }
 
 function linesFor(ctx: RaceContext, grip: SurfaceGrip): TrackLines {
