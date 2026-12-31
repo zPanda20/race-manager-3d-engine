@@ -12,6 +12,7 @@ import type { SurfaceDef, SurfaceGrip, VehicleDef } from './types.ts';
 import { G, bankAt, joinSlopes, measureSlopes, sidePull, tyreLoad, type Slopes } from './slopes.ts';
 import { barriersOf, type RunoffWidth } from '../track/runoff.ts';
 import * as D from '../math/dmath.ts';
+import { roadKey, packMoves, unpackMoves } from './lineBook.ts';
 
 /** What the lines are worked out for: the car and the surfaces it drives on. */
 export interface LineModel {
@@ -65,7 +66,7 @@ export const EDGE_MARGIN = 1.7;
 const MARGIN_RAMP = 0.04;
 
 /** A stretch of road to find a line along: a route, or one route running on into another. */
-interface Road {
+export interface Road {
   closed: boolean;
   count: number;
   xs: Float64Array;
@@ -79,6 +80,17 @@ interface Road {
   hi: Float64Array;
   /** Hills and banking, for rules that want them. */
   slopes: Slopes | null;
+}
+
+/**
+ * What the slow search for a line decided, kept so that it never has to be done twice. The key stands for everything
+ * the search looks at (the road, the car, the surfaces, `lines`), so an entry can't be used for anything else: when
+ * one of them changes, the key is not found, and the line is searched for as usual. An entry is one or two kB.
+ */
+export interface LineBook {
+  get(key: string): Uint8Array | undefined;
+  /** Called with each line that was not in the book, after it was searched for. */
+  set?(key: string, moves: Uint8Array): void;
 }
 
 export interface Corner {
@@ -187,35 +199,55 @@ const FINE_WIDTHS = [8, 16, 30, 50];
 /**
  * The quickest line along a road. Starts from the smoothest line, then nudges
  * it sideways a stretch at a time, keeping what makes the run quicker: that
- * finds the apexes the smoothest line leaves room at.
+ * finds the apexes the smoothest line leaves room at. With a book that knows
+ * the road, the same nudges are made without timing any of them.
  */
-function quickestLine(model: LineModel, road: Road): Float64Array {
+function quickestLine(model: LineModel, road: Road, book?: LineBook): Float64Array {
+  const key = book ? roadKey(model, road) : '';
+  const known = book?.get(key);
+  const moves: number[] = known ? unpackMoves(known) : [];
+  let at = 0;
   let best = smoothLine(road);
-  let bestT = timeAlong(model, road, best);
+  let bestT = known ? 0 : timeAlong(model, road, best);
   const n = road.count;
   for (let step = NUDGE_STEP; step > 0.1; step /= 2) {
     for (const half of model.lines?.fine ? FINE_WIDTHS : NUDGE_WIDTHS) {
       // An open road's ends stay as they are: other roads carry on from there.
       const margin = road.closed ? 0 : half;
       for (let c = margin; c < n - margin; c += half / 2) {
+        if (known) {
+          const move = moves[at++];
+          if (move) nudge(road, best, c, half, move === 1 ? step : -step);
+          continue;
+        }
+        let move = 0;
         for (const amount of [step, -step]) {
           const d = best.slice();
-          for (let o = -half + 1; o < half; o++) {
-            const i = (c + o + n) % n;
-            const f = 1 - (o / half) * (o / half);
-            d[i] = Math.max(road.lo[i], Math.min(road.hi[i], d[i] + amount * f * f));
-          }
+          nudge(road, d, c, half, amount);
           const t = timeAlong(model, road, d);
           if (t < bestT - 1e-3) {
             best = d;
             bestT = t;
+            move = amount > 0 ? 1 : 2;
             break;
           }
         }
+        moves.push(move);
       }
     }
   }
+  if (!known) book?.set?.(key, packMoves(moves));
   return best;
+}
+
+/** Move a line sideways around sample `c`, most in the middle and nothing `half` samples away. */
+function nudge(road: Road, d: Float64Array, c: number, half: number, amount: number) {
+  const n = road.count;
+  for (let o = -half + 1; o < half; o++) {
+    const i = (c + o + n) % n;
+    const f = 1 - (o / half) * (o / half);
+    d[i] = Math.max(road.lo[i], Math.min(road.hi[i], d[i] + amount * f * f));
+  }
 }
 
 /** A route as a road, with the line free to use all of its width up to the margin. `slopes`: if they are known already. */
@@ -251,9 +283,9 @@ function margins(model: LineModel, track: Track, pathId: PathId): { left: Float6
 }
 
 /** The racing line for a route on its own. */
-function buildRacingLine(model: LineModel, track: Track, pathId: PathId): RacingLine {
+function buildRacingLine(model: LineModel, track: Track, pathId: PathId, book?: LineBook): RacingLine {
   const road = roadOf(model, track, pathId);
-  const d = quickestLine(model, road);
+  const d = quickestLine(model, road, book);
   return finish(track.paths[pathId], pathId, road, d, speeds(model, road, d));
 }
 
@@ -268,12 +300,12 @@ const REJOIN_SETTLE = 10;
  * the speed and in the place that suit the next corner, rather than swerving
  * onto the lap's line at the merge.
  */
-function buildBranchLines(model: LineModel, track: Track, branch: Branch, main: RacingLine): BranchLines {
+function buildBranchLines(model: LineModel, track: Track, branch: Branch, main: RacingLine, book?: LineBook): BranchLines {
   const a = roadOf(model, track, branch.id);
   const b = roadOf(model, track, 'main', main.slopes);
   const { road, on } = branchRoad(track, branch, a, b);
   for (let o = REJOIN_LENGTH - REJOIN_SETTLE; o < REJOIN_LENGTH; o++) road.lo[a.count + o] = road.hi[a.count + o] = main.d[on[o]];
-  return splitBranch(model, branch, main, a, b, road, on, quickestLine(model, road));
+  return splitBranch(model, branch, main, a, b, road, on, quickestLine(model, road, book));
 }
 
 /** A branch and the start of the lap after it as one road. `on` holds the lap's samples in it. */
@@ -330,17 +362,17 @@ export interface TrackLines {
   rejoin: Record<PathId, RacingLine>;
 }
 
-/** Work out every line on a track for a dry road. This is the slow part of setting up a race: about half a second per km. */
-export function buildLines(model: LineModel, track: Track): TrackLines {
-  const main = buildRacingLine(model, track, 'main');
+/** Work out every line on a track for a dry road. This is the slow part of setting up a race: about half a second per km, or a few hundredths with a book that knows them. */
+export function buildLines(model: LineModel, track: Track, book?: LineBook): TrackLines {
+  const main = buildRacingLine(model, track, 'main', book);
   const lines: TrackLines['lines'] = { main };
   const rejoin: TrackLines['rejoin'] = {};
   for (const b of track.branches) {
-    const built = buildBranchLines(model, track, b, main);
+    const built = buildBranchLines(model, track, b, main, book);
     lines[b.id] = built.line;
     rejoin[b.id] = built.rejoin;
   }
-  if (track.paths.start) lines.start = buildRacingLine(model, track, 'start');
+  if (track.paths.start) lines.start = buildRacingLine(model, track, 'start', book);
   return { lines, rejoin };
 }
 

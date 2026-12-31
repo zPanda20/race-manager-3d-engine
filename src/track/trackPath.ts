@@ -128,23 +128,32 @@ export class TrackPath {
       const segLen = this.length - ss[hi];
       return [hi, 0, segLen > 0 ? (s - ss[hi]) / segLen : 0];
     }
-    while (hi - lo > 1) {
-      const mid = (lo + hi) >> 1;
-      if (ss[mid] <= s) lo = mid;
-      else hi = mid;
-    }
+    lo = this.before(s);
+    hi = lo + 1;
     const f = (s - ss[lo]) / (ss[hi] - ss[lo] || 1);
     return [lo, hi, f];
   }
 
+  /** The last sample at or before s, for an s on the path. The samples lie almost evenly, so it is next to where an even spacing would put it. */
+  private before(s: number): number {
+    const { ss } = this;
+    const last = this.count - 1;
+    if (s >= ss[last]) return last;
+    let i = Math.floor((s / ss[last]) * last);
+    if (!(i > 0)) i = 0;
+    while (i > 0 && ss[i] > s) i--;
+    while (i < last - 1 && ss[i + 1] <= s) i++;
+    return i;
+  }
+
   /** Index of the sample at or before s. */
   indexAt(s: number): number {
-    return this.locate(s)[0];
+    return this.before(this.wrap(s));
   }
 
   /** Half the road's width (m) at s: how far the edges are from the centreline. */
   halfAt(s: number): number {
-    return this.halves[this.locate(s)[0]];
+    return this.halves[this.before(this.wrap(s))];
   }
 
   sample(s: number, out: PathSample = { x: 0, z: 0, tx: 1, tz: 0, k: 0 }): PathSample {
@@ -179,7 +188,7 @@ export class TrackPath {
     let from = 0;
     let to = n - 1;
     if (hintS !== undefined) {
-      const [a] = this.locate(hintS);
+      const a = this.indexAt(hintS);
       from = a - Math.ceil(window / STEP);
       to = a + Math.ceil(window / STEP);
     }

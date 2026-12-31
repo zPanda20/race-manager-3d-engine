@@ -21,7 +21,7 @@ This is the contract games code against. If something isn't described here, it m
 
 ```json
 "dependencies": {
-  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.8.2"
+  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.8.3"
 }
 ```
 
@@ -90,12 +90,23 @@ const timer = setInterval(() => {
 | Function | What it does |
 |---|---|
 | `initPhysics()` | Loads the physics engine. Await it once, before the first race. |
-| `createRaceContext(track, rules)` | Works out racing lines and corner speeds. Slow: about 0.5 to 0.8 s per km. Races can share a context, at the same time too. |
+| `createRaceContext(track, rules, book?)` | Works out racing lines and corner speeds. Slow: about 0.5 to 0.8 s per km, and several times that with `lines.fine`. Races can share a context, at the same time too. With a `book` it is a quarter of a second, see below. |
 | `createRace(ctx, setup, { frames })` | Puts the cars on the grid at tick 0. `frames`: `'all'` keeps every frame for a timeline (default), `'latest'` is for a server that streams them, `'none'` leaves out the visual side, for simulating many races quickly. The race is the same with all three. |
 | `step(race, commands?, dt?)` | Runs one tick (1/60 s), or `dt` seconds if that is a whole number of ticks. Returns `{ tick, events, rejected }`. A finished race doesn't move. |
 | `writeFrame(race, out?)` | Every car's place as a `Float32Array`: `carCount * stride` values. Poses are refreshed every second tick, so send frames on even ticks. |
 | `raceResults(race)` | The results as they stand, best first. Final once `race.finished`. |
 | `race.dispose()` | Frees physics memory. Call it if you drop a race before it ends. |
+
+**Lines worked out ahead of time.** The slow part is a search that nudges the line and keeps what is quicker. A `LineBook` remembers which nudges were kept, so the same line, to the last bit, comes back without the search:
+
+```ts
+const book: LineBook = {
+  get: (key) => stored.get(key),              // Uint8Array, or undefined to search
+  set: (key, moves) => stored.set(key, moves), // called after a search; leave it out in the game itself
+};
+```
+
+A key stands for one road and one car: every point and width, the hills and surfaces, the car's top speed, acceleration, downforce, grip and brakes. After a change to any of them the key is another one, so a stale entry is never used; the line is just searched again. An entry is 1 to 3 kB. Fill the book in a script with `buildLines(rules, track, book)`.
 
 `setup` is plain JSON:
 
