@@ -14,7 +14,7 @@ import type { Command } from './commands.ts';
 import type { BarrierInfo, ContactInfo, Race } from './race.ts';
 import type { LineRules } from './racingLine.ts';
 import type { Entry, RaceKnobs, RaceSetup, SlipFactors, SurfaceDef, SurfaceGrip, VehicleDef } from './types.ts';
-import type { RunoffWidth } from '../track/runoff.ts';
+import type { BarrierKindAt, RunoffWidth } from '../track/runoff.ts';
 import type { Track } from '../track/track.ts';
 import type { Rng } from '../math/rng.ts';
 
@@ -150,6 +150,61 @@ export interface RunoffRules {
   speed: number;
   /** Share of mistakes that end off the road, and how far past its edge they go (m, from and to). */
   mistakes: { share: number; from: number; to: number };
+  /**
+   * What the barrier is made of at a place: a name in `barriers`, or null for a plain wall. Without it every barrier
+   * is a plain wall: a car bounces off a little and slides along it. A function of the plug-in's module, like `width`.
+   */
+  barrier?: BarrierKindAt;
+  /** The kinds of barrier that `barrier` names. */
+  barriers?: Record<string, BarrierDef>;
+}
+
+/**
+ * A kind of barrier. A plain wall is `{ bounce: 0.2, scrub: 0.4, drag: 1.5 }`. With a `depth` it is soft, like a
+ * wall of tyres: a car sinks into it, is braked hard along it and turned towards it, and has to work its way out.
+ */
+export interface BarrierDef {
+  /** Share of its speed into the barrier that a car comes back with. */
+  bounce: number;
+  /** At the hit a car loses this share of its speed into the barrier from its speed along it. */
+  scrub: number;
+  /** While it lies against it (or as deep in it as it goes), it loses this much speed along it every second (m/s²). */
+  drag: number;
+  /** Soft: how far a car can sink into it (m). Its speed into the barrier is used up on the way. Default 0: hard. */
+  depth?: number;
+  /**
+   * Soft: a driving car that hits it this fast (m/s into it, square on) is caught: it is turned round towards the
+   * barrier and stops there. A car that only brushes it more gently is slowed by `scrub` and `drag` and drives on. Default 2.
+   */
+  catches?: number;
+  /** Soft, with `recovery` rules: a caught car stands this much longer before it gets going (s, from and to: the harder the hit, the longer). Default [1.5, 5]. */
+  dig?: [number, number];
+  /** Multiplies the damage of a hit, in the engine's defaultBarrier(). Default 1. */
+  damage?: number;
+}
+
+/** A wall of tyres, two rows deep, in front of a barrier. Good numbers to start from. */
+export const TYRE_WALL: BarrierDef = { bounce: 0.04, scrub: 4, drag: 26, depth: 0.9, catches: 3.5, dig: [1.5, 5], damage: 0.6 };
+
+/**
+ * Huge crashes: rare, at high speed, and the end of a car's race. How many a race has is drawn before the start
+ * from a stream of random numbers of its own, so a race that has none is the race it would be without these rules.
+ * From some point of the race on, one is due. It then grows out of what happens next between cars going fast
+ * enough: a contact, a hit on a barrier, two cars racing nose to tail or side by side; if nothing of the kind
+ * comes, something breaks on a car at speed. The car is a wreck: it spins, may fly and roll, hits what is in its
+ * way and stays where it stops, until it is taken away. The engine adds a 'crash' event; a safety car is for the rules.
+ */
+export interface BigCrashRules {
+  /** How many a race has on average. 0.1: one race in ten. */
+  perRace: number;
+  /** Only cars going at least this fast have one (m/s). */
+  minSpeed: number;
+  /** Share of wrecks that leave the ground at once. The others may still do so when they hit something. Default 0.4. */
+  fly?: number;
+  /** Share of cars running into a wreck at speed that become one too. Default 0.5. */
+  chain?: number;
+  /** A wreck is in the way where it stopped for this long (s). Then cars pass through it and it is pulled to the barrier. Default 20. */
+  clear?: number;
 }
 
 /** How a car gets going again after a spin. */
@@ -205,6 +260,8 @@ export interface RulesPlugin<X = any, S = any> {
   tow?: TowRules;
   /** Let cars leave the lap's road. Without it, the road's edges are walls. Branches always keep theirs. */
   runoff?: RunoffRules;
+  /** Rare huge crashes at high speed. Without it there are none. */
+  bigCrashes?: BigCrashRules;
   /** Spins that end at a standstill and take time to recover from. Without it, cars turn round and go quickly. */
   recovery?: RecoveryRules;
   knobs: RaceKnobs;

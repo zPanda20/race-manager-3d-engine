@@ -19,7 +19,7 @@ import * as D from '../math/dmath.ts';
 import { createRng, type Rng } from '../math/rng.ts';
 import { roadLift, type Branch, type Track } from '../track/track.ts';
 import type { TrackPath } from '../track/trackPath.ts';
-import { barriersOf, type Barriers } from '../track/runoff.ts';
+import { barrierKindsOf, barriersOf, type BarrierKinds, type Barriers } from '../track/runoff.ts';
 import type { PathId } from '../track/trackTypes.ts';
 import type { Car } from './car.ts';
 import { CommandQueue, type Command, type LoggedCommand, type RejectedCommand } from './commands.ts';
@@ -27,7 +27,7 @@ import { defaultBarrier, defaultContact, defaultFailures } from './incidents.ts'
 import { PhysicsWorld } from './physics.ts';
 import { buildLines, withGrip, EDGE_MARGIN, REJOIN_LENGTH, type LineBook, type RacingLine, type TrackLines } from './racingLine.ts';
 import { G, bankAt, sidePull, tyreLoad } from './slopes.ts';
-import { defaultSlip, type BranchRules, type DriveTarget, type RulesPlugin } from './rules.ts';
+import { defaultSlip, type BarrierDef, type BranchRules, type DriveTarget, type RulesPlugin } from './rules.ts';
 import {
   BASE_STRIDE,
   FLAG,
@@ -74,6 +74,18 @@ const LONG_SPIN = 8;
 /** Share of its speed into a barrier that a car comes back with, and that it loses along it. */
 const BARRIER_BOUNCE = 0.2;
 const BARRIER_SCRUB = 0.4;
+/** A soft barrier lets a car this slow along it (m/s) move freely, so that it can drive out. */
+const SOFT_CRAWL = 4;
+/** A car comes out of a soft barrier this fast (m/s) once it has stood there long enough. */
+const SOFT_BACK_OUT = 1.2;
+/** A wreck this far off the ground (m) passes over other cars. */
+const OVER_CARS = 1.1;
+/** A wreck loses this much speed a second in the air, and this many times the surface's `spinDrag` on the ground. */
+const WRECK_AIR_DRAG = 1.5;
+const WRECK_GROUND_DRAG = 1.2;
+/** A huge crash that is due waits this long (s) for a contact or a barrier, then looks for two cars racing closely; and after this share of the race distance something breaks on a car. */
+const CRASH_WAIT = 4;
+const CRASH_LAST_RESORT = 0.12;
 
 /** A track made ready for racing under some rules. Any number of races can share one, at the same time or in turn. */
 export interface RaceContext extends TrackLines {
@@ -195,6 +207,8 @@ export interface BarrierInfo {
   /** Where on the car: metres in front of its centre, and to its right. */
   along: number;
   across: number;
+  /** The kind of barrier, a name in `runoff.barriers`. Null: a plain wall. */
+  kind: string | null;
 }
 
 /**
@@ -234,6 +248,18 @@ export class Race<X = any, S = any> {
   private readonly ways: Way[];
   /** Where the lap's barriers stand, for rules with run-off. */
   private readonly barriers: Barriers | null;
+  /** What they are made of, where the rules say. */
+  private readonly kinds: BarrierKinds | null;
+  private readonly kindDefs: BarrierDef[] = [];
+  /** Huge crashes have random numbers of their own, so a race without one is not changed by the chance of one. */
+  private readonly crashRng: Rng;
+  /** The shares of the race distance from which a huge crash is due, the next one first. */
+  private readonly crashesDue: number[] = [];
+  /** Since when the next one has been due (race time, -1: it isn't), and how far the leader had come then. */
+  private crashDueT = -1;
+  private crashDueAt = 0;
+  /** How many huge crashes there have been (a chain of wrecks counts once). */
+  bigCrashes = 0;
   private readonly firstReach: number[];
   private bestLap = Infinity;
   private doneAt = -1;
@@ -272,6 +298,19 @@ export class Race<X = any, S = any> {
         };
       });
     this.barriers = rules.runoff ? barriersOf(track, rules.runoff.width) : null;
+    this.kinds = rules.runoff?.barrier ? barrierKindsOf(track, rules.runoff.barrier) : null;
+    for (const name of this.kinds?.names ?? []) {
+      const def = rules.runoff!.barriers?.[name];
+      if (!def) throw new Error(`runoff.barriers has no "${name}"`);
+      this.kindDefs.push(def);
+    }
+    this.crashRng = createRng((setup.seed ^ 0x5bd1e995) >>> 0);
+    if (rules.bigCrashes && rules.bigCrashes.perRace > 0) {
+      // Poisson: how many, and from where on each is due.
+      const limit = D.exp(-rules.bigCrashes.perRace);
+      for (let p = this.crashRng(); p > limit && this.crashesDue.length < 3; p *= this.crashRng()) this.crashesDue.push(0.04 + 0.86 * this.crashRng());
+      this.crashesDue.sort((a, b) => a - b);
+    }
     const { entries } = this.setup;
     const slots = track.gridSlots();
     if (entries.length < 1 || entries.length > slots.length) throw new Error(`${track.def.id} takes 1 to ${slots.length} cars, not ${entries.length}`);
@@ -403,6 +442,12 @@ export class Race<X = any, S = any> {
         comp: 0,
         compV: 0,
         landedT: 0,
+        wrecked: false,
+        restT: 0,
+        rollRate: 0,
+        pitchRate: 0,
+        height: 0,
+        bounces: 0,
         progress: 0,
         nextSplit: 0,
       };
@@ -458,6 +503,7 @@ export class Race<X = any, S = any> {
     for (const c of this.cars) this.readBack(c, dt);
     for (const p of contacts) this.contact(this.cars[p.a], this.cars[p.b]);
     this.updateOrder();
+    if (this.crashesDue.length > 0) this.dueCrash();
     this.rules.afterTick?.(this, dt);
     if (this.show !== 'none' && this.tick % FRAME_TICKS === 0) this.record();
 
@@ -494,10 +540,10 @@ export class Race<X = any, S = any> {
     let any = false;
     for (let a = 0; a < n; a++) {
       const A = this.cars[a];
-      if (A.ghost || A.phaseT > 0) continue;
+      if (A.ghost || A.phaseT > 0 || A.height > OVER_CARS) continue;
       for (let b = a + 1; b < n; b++) {
         const B = this.cars[b];
-        if (B.ghost || B.phaseT > 0 || this.apart(A, B)) continue;
+        if (B.ghost || B.phaseT > 0 || B.height > OVER_CARS || this.apart(A, B)) continue;
         const dx = A.x - B.x;
         const dz = A.z - B.z;
         if (dx * dx + dz * dz > reach * reach) continue;
@@ -1000,6 +1046,7 @@ export class Race<X = any, S = any> {
     c.landedT = Math.max(0, c.landedT - dt);
     if (c.state === 'spin') return this.controlSpin(c, dt);
     if (c.state === 'recover') return this.controlRecover(c, dt);
+    if (c.state === 'wreck') return this.controlWreck(c, dt);
     if (c.state === 'retired') return this.controlRetired(c, dt);
 
     const path = this.pathOf(c);
@@ -1183,6 +1230,16 @@ export class Race<X = any, S = any> {
   }
 
   private controlRetired(c: Car, dt: number) {
+    if (c.wrecked) {
+      // A wreck stays where it stopped, in the way. Later it is pulled to the barrier.
+      if (this.t - c.restT < (this.rules.bigCrashes?.clear ?? 20)) return this.command(c, 0, 0, 0);
+      if (!c.ghost) this.ghost(c);
+      const side = c.d >= 0 ? 1 : -1;
+      const hw = this.pathOf(c).halfAt(c.s) - 1.2;
+      const edge = this.barriers && c.path === 'main' ? Math.max(hw, this.barrierAt(c, side) - 1.6) : hw;
+      const lat = clamp(side * edge - c.d, -1.5, 1.5);
+      return this.command(c, -lat * c.tz, lat * c.tx, 0);
+    }
     const sp = D.hypot(c.vx, c.vz);
     const next = Math.max(0, sp - 4 * dt);
     const hw = this.pathOf(c).halfAt(c.s) - 1.2;
@@ -1200,6 +1257,7 @@ export class Race<X = any, S = any> {
 
   /** Send a car into a spin, turning at `rate` (rad/s, + = nose left). Add the event yourself. */
   startSpin(c: Car, rate: number) {
+    if (c.state === 'wreck') return;
     c.state = 'spin';
     c.stateT = 0;
     c.spinRate = rate;
@@ -1237,6 +1295,171 @@ export class Race<X = any, S = any> {
   /** From the lap's centreline to the barrier beside the car (m). */
   private barrierAt(c: Car, side: number): number {
     return (side > 0 ? this.barriers!.right : this.barriers!.left)[c.i];
+  }
+
+  /** What the barrier beside the car is made of, as an index into the kinds. -1: a plain wall. */
+  private kindAt(c: Car, side: number): number {
+    return this.kinds ? (side > 0 ? this.kinds.right : this.kinds.left)[c.i] : -1;
+  }
+
+  // --- Huge crashes ----------------------------------------------------------------
+
+  /** Is a huge crash due, for a car going this fast? */
+  private crashDue(speed: number): boolean {
+    return this.crashDueT >= 0 && speed >= this.rules.bigCrashes!.minSpeed;
+  }
+
+  /** Once a tick while there are huge crashes to come: is the next one due, and has it waited long enough? */
+  private dueCrash() {
+    const distance = this.setup.laps * this.lapLength;
+    const at = this.cars[this.order[0]].progress / distance;
+    if (this.crashDueT < 0) {
+      if (at < this.crashesDue[0] || this.t < this.startTime) return;
+      this.crashDueT = this.t;
+      this.crashDueAt = at;
+    }
+    if (this.t - this.crashDueT < CRASH_WAIT || this.tick % 12 !== 0) return;
+    const { minSpeed } = this.rules.bigCrashes!;
+    const { length, width } = this.rules.vehicle;
+    const fast = (c: Car) => c.state === 'drive' && c.path === 'main' && !c.finished && c.off <= 0 && c.phaseT <= 0 && c.v >= minSpeed;
+    // Two cars racing closely at speed: one misjudges it.
+    for (let k = 1; k < this.order.length; k++) {
+      const behind = this.cars[this.order[k]];
+      if (!fast(behind)) continue;
+      for (let j = 0; j < k; j++) {
+        const ahead = this.cars[this.order[j]];
+        if (!fast(ahead) || this.apart(ahead, behind)) continue;
+        const gap = D.hypot(ahead.x - behind.x, ahead.z - behind.z);
+        if (gap > length + 2.5) continue;
+        const across = Math.abs(ahead.d - behind.d);
+        const beside = across < width + 0.7 && gap < width + 1.2;
+        const tail = across < width * 0.7;
+        if (!beside && !tail) continue;
+        if (this.crashRng() >= 0.3) return;
+        // Wheels touch side by side, or a tap from behind: the car ahead is turned round.
+        return this.bigCrash(ahead, behind, 'battle');
+      }
+    }
+    // Nothing came of it for a long time: something breaks on a car at speed.
+    if (at - this.crashDueAt < CRASH_LAST_RESORT) return;
+    const quick = this.cars.filter(fast);
+    if (quick.length > 0 && this.crashRng() < 0.3) this.bigCrash(quick[Math.floor(this.crashRng() * quick.length)], null, 'failure');
+  }
+
+  /**
+   * A huge crash: `c` is a wreck from here on, and the car it tangled with spins or is one too. Rules may call
+   * this themselves. Adds the 'crash' event.
+   */
+  bigCrash(c: Car, other: Car | null, why: 'contact' | 'battle' | 'barrier' | 'failure' | 'chain') {
+    if (c.state === 'wreck' || !this.racing(c)) return;
+    const rng = this.crashRng;
+    if (why !== 'chain') {
+      this.bigCrashes++;
+      if (this.crashDueT >= 0) this.crashesDue.shift();
+      this.crashDueT = -1;
+    }
+    const sp = D.hypot(c.vx, c.vz);
+    this.event('crash', other ? [c.idx, other.idx] : [c.idx], sp, why);
+    // Thrown away from the other car, or to either side.
+    const away = other ? Math.sign((c.x - other.x) * -c.tz + (c.z - other.z) * c.tx) || 1 : rng() < 0.5 ? -1 : 1;
+    this.wreck(c, away, why === 'barrier' ? 0 : 3 + rng() * 5);
+    if (!other || other.state === 'wreck' || !this.racing(other)) return;
+    if (rng() < 0.45) {
+      this.event('crash', [other.idx, c.idx], D.hypot(other.vx, other.vz), 'chain');
+      this.wreck(other, -away, 2 + rng() * 3);
+    } else {
+      other.damage += 6;
+      other.unsettleT = 1.5;
+      if (other.state === 'drive') {
+        this.startSpin(other, -away * (3 + rng() * 2.5));
+        this.event('spin', [other.idx, c.idx], other.lap);
+      }
+    }
+  }
+
+  /** Make a car a wreck, thrown to one side (+1 right, -1 left) at `kick` m/s. */
+  private wreck(c: Car, side: number, kick: number) {
+    const rng = this.crashRng;
+    this.startSpin(c, -side * (3 + rng() * 4) * (rng() < 0.8 ? 1 : -1));
+    c.state = 'wreck';
+    c.wrecked = true;
+    c.damage += 20;
+    c.engine = true;
+    c.bounces = 0;
+    // The height above the ground is the race's own: `y` is only for the picture, and differs with how frames are recorded.
+    c.height = 0;
+    c.air = false;
+    c.vx += -c.tz * side * kick;
+    c.vz += c.tx * side * kick;
+    this.command(c, c.vx, c.vz, c.spinRate);
+    c.rollRate = 0;
+    c.pitchRate = 0;
+    if (rng() < (this.rules.bigCrashes?.fly ?? 0.4)) this.launch(c, 4 + rng() * 4.5, side);
+  }
+
+  /** A wreck leaves the ground, going up at `vy` m/s and rolling over towards `side`. */
+  private launch(c: Car, vy: number, side: number) {
+    const rng = this.crashRng;
+    c.air = true;
+    c.airT = 0;
+    c.vy = vy;
+    c.rollRate = side * (2 + rng() * 5);
+    c.pitchRate = (rng() - 0.5) * 3;
+  }
+
+  private controlWreck(c: Car, dt: number) {
+    const sp = D.hypot(c.vx, c.vz);
+    const ground = this.track.heightOn(c.path, c.s, c.x, c.z);
+    let drag = WRECK_AIR_DRAG;
+    if (c.air) {
+      c.airT += dt;
+      c.vy -= G * dt;
+      c.height += c.vy * dt;
+      c.roll += c.rollRate * dt;
+      c.pitch += c.pitchRate * dt;
+      if (c.height <= 0 && c.vy < 0) {
+        // Down again: it bounces a few times and loses speed each time.
+        c.height = 0;
+        c.landedT = 0.4;
+        c.scrapeT = 0.5;
+        drag += 0.2 * sp / dt;
+        if (c.vy < -3 && c.bounces < 3) {
+          c.bounces++;
+          c.vy *= -0.4;
+          c.rollRate *= 0.7;
+          c.pitchRate *= 0.5;
+          c.spinRate += (this.crashRng() - 0.5) * 4;
+        } else {
+          c.air = false;
+          c.vy = 0;
+        }
+      }
+    } else {
+      c.height = 0;
+      drag = this.surfaceDef(c).spinDrag * WRECK_GROUND_DRAG;
+      // Onto its wheels, whichever way round is nearer.
+      const turn = 2 * Math.PI;
+      c.roll += (Math.round(c.roll / turn) * turn - c.roll) * Math.min(1, dt / 0.2);
+      c.pitch += (Math.round(c.pitch / turn) * turn - c.pitch) * Math.min(1, dt / 0.2);
+      if (sp > 8) c.scrapeT = 0.2;
+    }
+    c.y = ground + c.height;
+    const f = sp > 0.01 ? Math.max(0, sp - drag * dt) / sp : 0;
+    c.spinRate *= D.exp(-dt * (c.air ? 0.15 : sp > 15 ? 0.45 : 1.5));
+    this.command(c, c.vx * f, c.vz * f, c.spinRate);
+    c.steer = clamp(-Math.sign(c.spinRate) * 0.5, -0.55, 0.55);
+    c.slide = 0;
+    if (!c.air && sp < 0.8 && c.stateT > 1) {
+      c.state = 'retired';
+      c.stateT = 0;
+      c.restT = this.t;
+      c.height = 0;
+      c.roll = 0;
+      c.pitch = 0;
+      c.passSide = 0;
+      this.command(c, 0, 0, 0);
+      this.event('failure', [c.idx], c.lap, 'crash');
+    }
   }
 
   // --- Reading the bodies back -------------------------------------------------------
@@ -1401,17 +1624,90 @@ export class Race<X = any, S = any> {
       c.onWall = false;
       return;
     }
+    const kind = this.kindAt(c, side);
+    const def = kind < 0 ? null : this.kindDefs[kind];
+    const name = kind < 0 ? null : this.kinds!.names[kind];
+    const depth = def?.depth ?? 0;
+    const speed = c.vx * nx + c.vz * nz;
+    const slide = c.vx * p.tx + c.vz * p.tz;
+    const hit = !c.onWall && speed > 0.5;
+    const info = (): BarrierInfo => ({ speed, along: (length / 2) * clamp(ahead * 4, -1, 1), across: (width / 2) * clamp(right * 4, -1, 1), kind: name });
+    if (c.state === 'wreck') {
+      if (hit && speed > 1.5) this.event('barrier', [c.idx], speed, name ?? undefined);
+    } else if (hit && speed > 3 && this.racing(c) && this.crashDue(D.hypot(c.vx, c.vz) / 0.85)) {
+      // The huge crash that was due.
+      this.event('barrier', [c.idx], speed, name ?? undefined);
+      this.bigCrash(c, null, 'barrier');
+    }
+    if (depth > 0) {
+      // Soft: it gives way, and holds on to the car.
+      const sunk = Math.min(over, depth);
+      const to = (most + sunk) / Math.abs(c.d);
+      c.x = p.x + (c.x - p.x) * to;
+      c.z = p.z + (c.z - p.z) * to;
+      c.d = side * (most + sunk);
+      const deep = sunk / depth;
+      const comingOut = c.state === 'recover' && (!this.rules.recovery || c.stateT >= c.holdT);
+      if (comingOut) {
+        // It has stood there long enough: out again, backwards if need be.
+        const out = Math.max(most, Math.abs(c.d) - SOFT_BACK_OUT * dt) / Math.abs(c.d);
+        c.x = p.x + (c.x - p.x) * out;
+        c.z = p.z + (c.z - p.z) * out;
+        c.d *= out;
+        if (speed > 0) {
+          c.vx -= nx * speed;
+          c.vz -= nz * speed;
+        }
+      } else {
+        // The way in uses up its speed into the barrier; what is left at the back of it comes back, a little.
+        // A wreck going in fast finds the barrier behind the tyres.
+        const bounce = c.state === 'wreck' ? Math.max(def!.bounce, 0.3 * clamp((speed - 6) / 12, 0, 1)) : def!.bounce;
+        const stop = over >= depth ? speed * (1 + bounce) : Math.min(speed, (speed * speed * dt) / (2 * Math.max(0.05, depth - sunk)));
+        // Along it, the tyres hold on: the more so the deeper it is in.
+        const free = c.state === 'wreck' || c.state === 'spin' ? 0 : SOFT_CRAWL;
+        const hold = Math.min(Math.max(0, Math.abs(slide) - free), (hit ? Math.min(def!.scrub * speed, (c.state === 'wreck' ? 0.3 : 0.5) * Math.abs(slide)) : 0) + def!.drag * (0.35 + 0.65 * deep) * dt);
+        if (speed > 0) {
+          c.vx -= nx * stop;
+          c.vz -= nz * stop;
+        }
+        c.vx -= p.tx * Math.sign(slide) * hold;
+        c.vz -= p.tz * Math.sign(slide) * hold;
+      }
+      if (c.state === 'wreck') {
+        // Buried in it. A hard hit still throws it up.
+        if (hit && speed > 9 && !c.air) this.launch(c, 1 + 0.1 * speed, -side);
+        c.spinRate *= D.exp(-dt * 6 * deep);
+        c.rollRate *= D.exp(-dt * 3 * deep);
+      } else if (c.state === 'spin') {
+        c.spinRate *= D.exp(-dt * 5 * deep);
+        if (hit && speed > (def!.catches ?? 2) && this.rules.recovery) c.holdT += this.digOut(def!, c);
+      } else if (c.state === 'drive') {
+        const caught = this.racing(c) && c.phaseT <= 0 && ((hit && speed > (def!.catches ?? 2)));
+        if (caught) {
+          // The corner that is in the tyres is held back: the nose swings towards the barrier.
+          this.startSpin(c, -side * (Math.sign(slide) || 1) * Math.min(4.5, 1.2 + 0.05 * Math.abs(slide) + 0.2 * Math.max(0, speed)));
+          if (this.rules.recovery) c.holdT += this.digOut(def!, c);
+          this.event('spin', [c.idx], c.lap, `in the ${name}`);
+        } else {
+          c.v = Math.max(0, c.vx * p.tx + c.vz * p.tz);
+          c.dDot = c.vx * -p.tz + c.vz * p.tx;
+        }
+      }
+      if (hit && speed > 1.5 && this.racing(c) && c.state !== 'wreck') {
+        this.event('barrier', [c.idx], speed, name!);
+        (this.rules.onBarrier ?? defaultBarrier)(this, c, info());
+      }
+      c.onWall = true;
+      return;
+    }
     const back = most / Math.abs(c.d);
     c.x = p.x + (c.x - p.x) * back;
     c.z = p.z + (c.z - p.z) * back;
     c.d = side * most;
-    const speed = c.vx * nx + c.vz * nz;
     if (speed > 0) {
-      const hit = !c.onWall && speed > 0.5;
       // It bounces off a little, and scrubs along the barrier.
-      const bounce = hit ? 1 + BARRIER_BOUNCE : 1;
-      const slide = c.vx * p.tx + c.vz * p.tz;
-      const scrub = Math.sign(slide) * Math.min(Math.abs(slide), hit ? BARRIER_SCRUB * speed : 1.5 * dt);
+      const bounce = hit ? 1 + (def ? def.bounce : BARRIER_BOUNCE) : 1;
+      const scrub = Math.sign(slide) * Math.min(Math.abs(slide), hit ? (def ? def.scrub : BARRIER_SCRUB) * speed : (def ? def.drag : 1.5) * dt);
       c.vx -= nx * speed * bounce + p.tx * scrub;
       c.vz -= nz * speed * bounce + p.tz * scrub;
       if (c.state === 'drive') {
@@ -1419,16 +1715,25 @@ export class Race<X = any, S = any> {
         c.dDot = c.vx * -p.tz + c.vz * p.tx;
       }
       if (speed > 1.5) c.scrapeT = 0.35;
-      if (hit && speed > 1.5 && this.racing(c)) {
-        this.event('barrier', [c.idx], speed);
-        (this.rules.onBarrier ?? defaultBarrier)(this, c, {
-          speed,
-          along: (length / 2) * clamp(ahead * 4, -1, 1),
-          across: (width / 2) * clamp(right * 4, -1, 1),
-        });
+      if (c.state === 'wreck') {
+        // A wreck hits it hard: it loses much of its speed and may be thrown up and over.
+        if (hit && speed > 3) {
+          c.vx *= 0.7;
+          c.vz *= 0.7;
+          if (speed > 7 && !c.air) this.launch(c, 1.5 + 0.12 * speed, -side);
+        }
+      } else if (hit && speed > 1.5 && this.racing(c)) {
+        this.event('barrier', [c.idx], speed, name ?? undefined);
+        (this.rules.onBarrier ?? defaultBarrier)(this, c, info());
       }
     }
     c.onWall = true;
+  }
+
+  /** How much longer a car caught by a soft barrier stands there (s). */
+  private digOut(def: BarrierDef, c: Car): number {
+    const [from, to] = def.dig ?? [1.5, 5];
+    return from + (to - from) * clamp(D.hypot(c.vx, c.vz) / 45, 0, 1);
   }
 
   /** How far from the lap's centreline a car's centre can be, on its side, before it is off the road (m): past any paved apron and the kerb. */
@@ -1528,6 +1833,8 @@ export class Race<X = any, S = any> {
     const h0 = track.heightOn(c.path, c.s, c.x, c.z);
     // Beside the road the ground is a little lower than the road's surface.
     const beside = this.barriers && c.path === 'main' ? clamp((Math.abs(c.d) - (this.offRoadAt(c) - this.rules.runoff!.kerb)) / 4, 0, 1) : 0;
+    // A wreck's flight and tumbling are worked out tick by tick, in controlWreck().
+    if (c.state === 'wreck') return;
     if (!c.air) c.y = h0 + roadLift(c.path) * (1 - beside);
     if (dt === 0) return;
     const slope = (track.heightOn(c.path, c.s, c.x + ux * 1.5, c.z + uz * 1.5) - track.heightOn(c.path, c.s, c.x - ux * 1.5, c.z - uz * 1.5)) / 3;
@@ -1619,6 +1926,17 @@ export class Race<X = any, S = any> {
     const across = hx * -fz + hz * fx;
     const kind = along < -this.rules.vehicle.length * 0.45 ? 'rear' : along > this.rules.vehicle.length * 0.45 ? 'front' : 'side';
     const punt = (kind === 'rear' && Math.abs(across) > 0.5) || (kind === 'side' && along < -0.8);
+    if (this.rules.bigCrashes) {
+      const [wreck, other] = hitter.state === 'wreck' ? [hitter, victim] : [victim, hitter];
+      if (wreck.state === 'wreck') {
+        // Into a wreck at speed: it may take this car with it.
+        if (other.state !== 'wreck' && closing > 12 && this.crashRng() < (this.rules.bigCrashes.chain ?? 0.5)) return this.bigCrash(other, wreck, 'chain');
+      } else if (victim.state !== 'recover' && this.crashDue(Math.max(D.hypot(hitter.vx, hitter.vz), D.hypot(victim.vx, victim.vz)))) {
+        // The huge crash that was due.
+        this.event('contact', [hitter.idx, victim.idx], closing, punt ? 'punt' : kind);
+        return this.bigCrash(victim, hitter, 'contact');
+      }
+    }
     (this.rules.onContact ?? defaultContact)(this, { hitter, victim, closing, kind, punt, across });
   }
 
@@ -1629,6 +1947,8 @@ export class Race<X = any, S = any> {
     if (kind === 'puncture') c.puncture = true;
     if (kind === 'engine') c.engine = true;
     if (kind === 'retired') {
+      // A wreck is out already, once it has stopped.
+      if (c.state === 'wreck' || c.wrecked) return;
       c.state = 'retired';
       c.stateT = 0;
       c.passSide = 0;
@@ -1817,7 +2137,7 @@ export class Race<X = any, S = any> {
     const { rules, track } = this;
     let o = 0;
     for (const c of this.cars) {
-      const spinning = c.state === 'spin' || c.state === 'recover';
+      const spinning = c.state === 'spin' || c.state === 'recover' || c.state === 'wreck';
       const yaw = spinning || c.state === 'retired' ? c.yaw : c.yaw + c.slide;
       let flags = rules.flags?.(this, c) ?? 0;
       if (this.onBranch(c)) flags |= FLAG.onBranch;
@@ -1833,11 +2153,12 @@ export class Race<X = any, S = any> {
       if (dirt) flags |= FLAG.dirt;
       const sp = D.hypot(c.vx, c.vz);
       const slide = c.state === 'drive' ? c.drift + c.slide : c.slide;
-      if ((c.wheelspinT > 0 && this.t > this.startTime && sp > 0.2) || (!dirt && sp > 6 && (Math.abs(slide) > 0.12 || wet || c.state === 'spin'))) flags |= FLAG.tyreSmoke;
+      if ((c.wheelspinT > 0 && this.t > this.startTime && sp > 0.2) || (!dirt && sp > 6 && (Math.abs(slide) > 0.12 || wet || c.state === 'spin' || (c.state === 'wreck' && !c.air)))) flags |= FLAG.tyreSmoke;
       if (c.scrapeT > 0) flags |= FLAG.scrape;
       if (c.landedT > 0) flags |= FLAG.landed;
       let smoke = c.damage > 2 ? Math.min(0.6, (c.damage - 2) / 8) : 0;
       if (c.engine) smoke = Math.max(smoke, 0.85);
+      if (c.state === 'wreck') smoke = 1;
       // Same order as F.
       out[o++] = c.x;
       out[o++] = c.y - c.comp * 0.5;
@@ -1881,7 +2202,7 @@ export class Race<X = any, S = any> {
         gridPosition: c.idx + 1,
         status: c.finished ? 'finished' : 'dnf',
       };
-      if (c.state === 'retired') r.note = 'retired';
+      if (c.state === 'retired') r.note = c.wrecked ? 'crash' : 'retired';
       const extra = this.rules.result?.(this, c);
       if (extra) r.extra = extra;
       return r;

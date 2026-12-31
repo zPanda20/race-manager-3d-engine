@@ -4,7 +4,8 @@ import type { TrackLines } from './racingLine.ts';
 import type { DrivingStyle } from './rules.ts';
 import type { Entry, SurfaceGrip } from './types.ts';
 
-export type CarState = 'drive' | 'spin' | 'recover' | 'retired';
+/** 'wreck': in a huge crash, out of control until it stops (only with `bigCrashes` rules). Then it is 'retired', and `wrecked`. */
+export type CarState = 'drive' | 'spin' | 'recover' | 'wreck' | 'retired';
 
 export interface Car<X = any> {
   /** Entry order, which is grid order. */
@@ -161,6 +162,17 @@ export interface Car<X = any> {
   comp: number;
   compV: number;
   landedT: number;
+  // A huge crash (only with `bigCrashes` rules).
+  /** It has had one. */
+  wrecked: boolean;
+  /** When the wreck came to rest (race time). */
+  restT: number;
+  /** How fast it rolls and pitches while it flies (rad/s), and how far off the ground it is (m). */
+  rollRate: number;
+  pitchRate: number;
+  height: number;
+  /** Times it has come down and gone up again. */
+  bounces: number;
   // Bookkeeping.
   progress: number;
   nextSplit: number;

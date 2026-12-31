@@ -141,7 +141,7 @@ export type EngineEventType =
   | 'lap'
   /** [passer, passed]; value = the place gained. Counted once the pass has held, so `t` is a few seconds before `tick`. */
   | 'overtake'
-  /** With `runoff` rules. off: left the road. rejoin: back on it; value = seconds off. barrier: hit one; value = speed into it (m/s). */
+  /** With `runoff` rules. off: left the road. rejoin: back on it; value = seconds off. barrier: hit one; value = speed into it (m/s); note = the kind of barrier, if the rules name kinds. */
   | 'off'
   | 'rejoin'
   | 'barrier'
@@ -158,6 +158,8 @@ export type EngineEventType =
   | 'lead'
   /** [spinner, caused by] (no second car for a solo spin). */
   | 'spin'
+  /** A huge crash (with `bigCrashes` rules). [wreck, the car it tangled with, if any]; value = its speed (m/s); note = 'contact' | 'battle' | 'barrier' | 'failure' | 'chain'. */
+  | 'crash'
   /** note = 'puncture' | 'engine' | 'retired'. */
   | 'failure'
   | 'jump-start'
