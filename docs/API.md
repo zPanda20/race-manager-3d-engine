@@ -21,7 +21,7 @@ This is the contract games code against. If something isn't described here, it m
 
 ```json
 "dependencies": {
-  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.8.3"
+  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.9.0"
 }
 ```
 
@@ -359,6 +359,39 @@ const recovery: RecoveryRules = {
 - With `runoff`, cars also hold their line in fast bends. Without it, a small drift towards the outside is left as it always was, held by the edge of the road, so that older games' races don't change.
 
 `runoff` and `recovery` are separate, and both are off by default. Change your rules' `version` when you switch them on.
+
+**What a barrier is made of.** Every barrier is a hard wall unless `runoff.barrier` names another kind for a stretch, and `runoff.barriers` says how each kind behaves:
+
+```ts
+import { TYRE_WALL, type RunoffRules } from 'race-manager-3d-engine';
+
+const runoff: RunoffRules = {
+  // ...as above
+  barrier: (track, s, side) => (tyresStandAt(track, s, side) ? 'tyres' : null), // null: the plain wall
+  barriers: { tyres: TYRE_WALL },
+};
+```
+
+- A hard wall lets a car scrape along and keep going. A soft one (`depth` over 0, as `TYRE_WALL` has) lets the car sink in up to `depth` metres, uses its speed up, and holds on to it. A car that brushes it loses a good part of its speed and drives on. One that hits faster than `catches` m/s, measured square on, is caught: it is turned nose first into the barrier and stopped, and stands for `dig` seconds on top of the usual pause before it backs out and rejoins. A car that spins in is stopped there too.
+- `BarrierDef`: `bounce` (share of the speed into it that comes back), `scrub` (speed along it lost at the hit, per m/s into it), `drag` (m/s² along it while touching), `depth`, `catches`, `dig: [from, to]` and `damage` (times what `onBarrier` gets as speed). Write your own for foam, gravel banks or catch fences.
+- The function is asked once per track, for every point of the lap's centreline. Use the same test for your scenery, so that the barrier is soft exactly where it looks soft. `barrierKindsOf(track, runoff.barrier)` gives the answers.
+- Events: `barrier` carries the kind as its note, and a caught car gives `spin` with the note `in the <kind>`. `BarrierInfo.kind` tells `onBarrier`.
+- Without `barrier`, every race is exactly as before.
+
+**Huge crashes.** Rare, at high speed, and the cars in them are out of the race:
+
+```ts
+const rules: RulesPlugin = {
+  // ...
+  bigCrashes: { perRace: 0.08, minSpeed: 55 }, // on average one race in twelve; only above 55 m/s
+};
+```
+
+- How many a race has is drawn before the start, from the seed, and so is how far into the race each is due. From then on the next fitting moment becomes the crash: a contact at speed, a hard hit on a barrier, or two cars racing closely at speed. If none comes within about an eighth of the race, a car at speed has a failure. So `perRace` is close to what you get, and races without one are the same as with `bigCrashes` off.
+- A car in one has the state `'wreck'`: it spins, may leave the ground (`fly`, the chance), roll, bounce, hit barriers, and stops where it stops. Then it is `'retired'` with `car.wrecked` set, and its result's note is `crash`. It lies there for `clear` seconds (20) and is then taken away. A car that hits a wreck at speed may become one (`chain`).
+- The event is `crash`: cars `[wreck, other]`, value the speed, note `contact`, `battle`, `barrier`, `failure` or `chain`. `race.bigCrashes` counts them. `race.bigCrash(car, other, why)` starts one yourself.
+- **The engine has no safety car.** Yours should come out on every `crash` event, and treat a `'wreck'` and a wrecked car that still lies there (`race.t - car.restT < clear`) as a hazard.
+- Frames show a wreck through the height, pitch and roll every car has, with smoke. The car model is not changed: parts that fly off are for a later version.
 
 **Racing lines, kerbs and the road's edge.** By default a racing line keeps the middle of the car 1.7 m inside the road's edge, everywhere. `lines` changes that. It is off by default, and without it every line and every race is as before.
 

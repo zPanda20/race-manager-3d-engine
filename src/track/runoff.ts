@@ -11,6 +11,9 @@ export type Side = 1 | -1;
 /** How much room there is from the road's edge to the barrier (m) at distance `s` along the lap. Rules decide it. */
 export type RunoffWidth = (track: Track, s: number, side: Side) => number;
 
+/** What the barrier is made of at distance `s` along the lap: a name the rules know, or null for a plain wall. Rules decide it. */
+export type BarrierKindAt = (track: Track, s: number, side: Side) => string | null;
+
 /** Distance from the lap's centreline to the barrier (m), per centreline sample. Never less than half the road. */
 export interface Barriers {
   left: Float64Array;
@@ -96,4 +99,33 @@ export function barriersOf(track: Track, width: RunoffWidth): Barriers {
   let barriers = byWidth.get(width);
   if (!barriers) byWidth.set(width, (barriers = buildBarriers(track, width)));
   return barriers;
+}
+
+/** The kind of barrier per centreline sample: an index into `names`, or -1 for a plain wall. */
+export interface BarrierKinds {
+  names: string[];
+  left: Int8Array;
+  right: Int8Array;
+}
+
+const kinds = new WeakMap<Track, WeakMap<BarrierKindAt, BarrierKinds>>();
+
+/** What every stretch of barrier is made of, asked once per track and function. */
+export function barrierKindsOf(track: Track, at: BarrierKindAt): BarrierKinds {
+  let byAt = kinds.get(track);
+  if (!byAt) kinds.set(track, (byAt = new WeakMap()));
+  let found = byAt.get(at);
+  if (!found) {
+    const { count, ss } = track.paths.main;
+    const names: string[] = [];
+    const build = (side: Side) =>
+      Int8Array.from({ length: count }, (_, i) => {
+        const name = at(track, ss[i], side);
+        if (name === null) return -1;
+        if (!names.includes(name)) names.push(name);
+        return names.indexOf(name);
+      });
+    byAt.set(at, (found = { names, left: build(-1), right: build(1) }));
+  }
+  return found;
 }

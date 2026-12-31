@@ -6,7 +6,7 @@ export * from './track/trackTypes.ts';
 export { TrackPath, type PathProjection, type PathSample } from './track/trackPath.ts';
 export { bankAt, type Lanes, type Slopes } from './sim/slopes.ts';
 export { Track, bankHeight, bridgeHeight, checkTrack, ridgeHeight, roadLift, type Branch, type Crossing, type GridSlot, type Junction } from './track/track.ts';
-export { barriersOf, buildBarriers, type Barriers, type RunoffWidth, type Side } from './track/runoff.ts';
+export { barrierKindsOf, barriersOf, buildBarriers, type BarrierKindAt, type BarrierKinds, type Barriers, type RunoffWidth, type Side } from './track/runoff.ts';
 export * from './sim/types.ts';
 export type { Car, CarState } from './sim/car.ts';
 export { ENGINE_VERSION, type Command, type LoggedCommand, type RaceRecord, type RejectedCommand } from './sim/commands.ts';
