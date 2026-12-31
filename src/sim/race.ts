@@ -81,6 +81,8 @@ const SOFT_BACK_OUT = 1.2;
 /** A wreck this far off the ground (m) passes over other cars. */
 const OVER_CARS = 1.1;
 /** A wreck loses this much speed a second in the air, and this many times the surface's `spinDrag` on the ground. */
+/** How tall a wreck's box is for the picture, in metres. */
+const WRECK_HEIGHT = 1.05;
 const WRECK_AIR_DRAG = 1.5;
 const WRECK_GROUND_DRAG = 1.2;
 /** A huge crash that is due waits this long (s) for a contact or a barrier, then looks for two cars racing closely; and after this share of the race distance something breaks on a car. */
@@ -1407,6 +1409,19 @@ export class Race<X = any, S = any> {
     c.pitchRate = (rng() - 0.5) * 3;
   }
 
+  /**
+   * How far a tumbling wreck has to be drawn above its own height, so that no corner of it is under the ground:
+   * a car turns about a point on the ground under its middle. Only for the picture.
+   */
+  private wreckLift(c: Car): number {
+    const { length, width } = this.rules.vehicle;
+    const sr = D.sin(c.roll), cr = D.cos(c.roll), sp = D.sin(c.pitch), cp = D.cos(c.pitch);
+    let lowest = 0;
+    for (const x of [-width / 2, width / 2]) for (const y of [0, WRECK_HEIGHT]) for (const z of [-length / 2, length / 2])
+      lowest = Math.min(lowest, (x * sr + y * cr) * cp + z * sp);
+    return -lowest;
+  }
+
   private controlWreck(c: Car, dt: number) {
     const sp = D.hypot(c.vx, c.vz);
     const ground = this.track.heightOn(c.path, c.s, c.x, c.z);
@@ -2161,7 +2176,7 @@ export class Race<X = any, S = any> {
       if (c.state === 'wreck') smoke = 1;
       // Same order as F.
       out[o++] = c.x;
-      out[o++] = c.y - c.comp * 0.5;
+      out[o++] = c.y - c.comp * 0.5 + (c.state === 'wreck' ? this.wreckLift(c) : 0);
       out[o++] = c.z;
       out[o++] = yaw;
       out[o++] = sp;
