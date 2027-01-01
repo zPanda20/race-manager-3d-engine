@@ -1190,6 +1190,13 @@ export class Race<X = any, S = any> {
     c.v *= 1 - 0.05 * dt;
     const most = this.rules.rolling?.catch;
     const angle = most === undefined ? c.snapAngle : clamp(c.snapAngle, -most, most);
+    // A car that rolls is caught tail out and comes back to straight: no swing past it, nose to the outside.
+    if (most !== undefined) {
+      // Through a chicane the bend turns the other way under a car that still slides: the tail can't hang out
+      // on the inside, so the slide is over.
+      if (angle * this.pathOf(c).ks[c.i] > Math.abs(angle) / 150) c.snapT = Math.min(c.snapT, 0.15);
+      return angle * D.sin((Math.PI * (SNAP_OUT + SNAP_BACK - c.snapT)) / (SNAP_OUT + SNAP_BACK));
+    }
     return c.snapT > SNAP_BACK
       ? angle * D.sin((Math.PI * (SNAP_OUT + SNAP_BACK - c.snapT)) / SNAP_OUT)
       : -0.4 * angle * D.sin((Math.PI * (SNAP_BACK - c.snapT)) / SNAP_BACK);
