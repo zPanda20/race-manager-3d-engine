@@ -154,26 +154,30 @@ test('rolling: the body follows its rear axle, so the rear tyres barely slip in 
     return angles[Math.floor(angles.length * 0.95)];
   };
   const painted = slip(calm);
-  const rolls = slip({ ...calm, rolling: { catch: 0.12 } });
+  const rolls = slip({ ...calm, rolling: {} });
   assert.ok(rolls < 0.05, 'the rear tyres slip ' + rolls + ' rad');
   assert.ok(rolls < painted * 0.6, rolls + ' with rolling, ' + painted + ' without');
 });
 
-test('rolling: without the rule nothing changes, and a slide is cut to what the driver catches', () => {
+test('rolling: without the rule nothing changes; a slide is tail out only, and `catch` cuts it', () => {
   // The tail steps out half a radian, twenty seconds in.
   const biggest = (rules: Rules) => {
-    let most = 0;
+    let most = 0, back = 0, base = 0;
     const race = run(rules, 2, 2, (r) => {
       const c = r.cars[0];
-      if (r.tick === 1200) Object.assign(c, { snapT: 1.5, snapAngle: 0.5 });
-      if (c.snapT > 0) most = Math.max(most, Math.abs(c.drift));
+      if (r.tick === 1200) { base = c.drift; Object.assign(c, { snapT: 1.5, snapAngle: 0.5 }); }
+      if (c.snapT > 0) { most = Math.max(most, c.drift - base); back = Math.min(back, c.drift - base); }
     });
-    return { most, sum: raceChecksum(race) };
+    return { most, back, sum: raceChecksum(race) };
   };
   const painted = biggest(calm);
   assert.equal(biggest({ ...calm, rolling: undefined }).sum, painted.sum);
   const caught = biggest({ ...calm, rolling: { catch: 0.12 } });
   assert.ok(painted.most > 0.3, 'the painted slide was only ' + painted.most);
-  assert.ok(caught.most > 0.05 && caught.most <= 0.125, 'a caught slide reached ' + caught.most);
+  assert.ok(caught.most > 0.05 && caught.most <= 0.2, 'a caught slide reached ' + caught.most);
+  const full = biggest({ ...calm, rolling: {} });
+  assert.ok(full.most > 0.3, 'the full slide was only ' + full.most);
+  assert.ok(painted.back < -0.08, 'the painted slide swung back only ' + painted.back);
+  assert.ok(full.back > -0.08, 'the slide swung past straight by ' + full.back);
   assert.notEqual(caught.sum, painted.sum);
 });

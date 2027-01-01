@@ -24,10 +24,10 @@ export interface RollingRules {
   /** From the car's middle back to its rear axle (m). Default: half the wheelbase. */
   rear?: number;
   /**
-   * The biggest slide a driver catches (rad, about 0.12 for a single-seater, 0.17 for a GT, 0.26 for a stock car).
-   * A snap is cut to it; a wobble after a touch and a mistake's understeer no longer turn the body.
+   * Cuts a snap to this angle (rad). Leave it out for the full step-out of 20 to 37 degrees. Either way the slide is
+   * tail out only, and a wobble after a touch and a mistake's understeer no longer turn the body.
    */
-  catch: number;
+  catch?: number;
   /** How much of its sideways slip carries the car off its line, towards the outside (0 to 1), at no more than 2 m/s. Default 0.3. */
   wide?: number;
 }
