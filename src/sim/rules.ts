@@ -19,6 +19,19 @@ import type { Track } from '../track/track.ts';
 import type { Rng } from '../math/rng.ts';
 
 /** How cars use a branch. */
+/** See `RaceRules.rolling`. */
+export interface RollingRules {
+  /** From the car's middle back to its rear axle (m). Default: half the wheelbase. */
+  rear?: number;
+  /**
+   * Cuts a snap to this angle (rad). Leave it out for the full step-out of 20 to 37 degrees. Either way the slide is
+   * tail out only, and a wobble after a touch and a mistake's understeer no longer turn the body.
+   */
+  catch?: number;
+  /** How much of its sideways slip carries the car off its line, towards the outside (0 to 1), at no more than 2 m/s. Default 0.3. */
+  wide?: number;
+}
+
 export interface BranchRules {
   /** Distance before the split at which `takeBranch` is asked, once a lap (m). */
   decideAt: number;
@@ -251,6 +264,12 @@ export interface RulesPlugin<X = any, S = any> {
    * Default: 1.7 m inside the edge everywhere. It changes every line, so every race: a new `version`.
    */
   lines?: LineRules;
+  /**
+   * Cars that roll on their tyres: the body follows its rear axle, and a slide moves the car. Without it the body
+   * turns about its middle and every slide is an angle on a car that keeps its line, as a rallycross car's are.
+   * It changes where cars point and so when they touch: a new `version`.
+   */
+  rolling?: RollingRules;
   /** Fuel that weighs the car down and burns off. Without it, cars weigh the same all race. */
   fuel?: FuelRules;
   /**

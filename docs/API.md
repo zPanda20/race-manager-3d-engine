@@ -21,7 +21,7 @@ This is the contract games code against. If something isn't described here, it m
 
 ```json
 "dependencies": {
-  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.9.1"
+  "race-manager-3d-engine": "github:zPanda20/race-manager-3d-engine#v0.10.0"
 }
 ```
 
@@ -433,6 +433,19 @@ const tow: TowRules = { strength: 0.1 }; // 10% more top speed right behind a ca
 - A car's tow is `strength` × its own `aero` × the `aero` of the car ahead × how well it sits in the hole. `car.tow` is that share, for your rules and your screen.
 - It works on the lap's straights only, between cars that are on the road, and ends where braking begins.
 - Both `fuel` and `tow` are off by default, and then nothing changes. Switched on, they are part of `raceChecksum`. Raise your rules' `version` when you switch one on.
+
+**Cars that roll.** By default a car's middle rides its line and the body is turned afterwards: a drift in tight corners, a tail that steps out 20 to 37 degrees on a slippery road, a body at an angle after a mistake. That suits rallycross. On tarmac it looks like a slot car pulled along at the wrong angle. `rolling` is for cars that roll on their tyres:
+
+```ts
+const rolling: RollingRules = {}; // { catch: 0.15 } cuts a step-out to 0.15 rad
+```
+
+- The body follows its rear axle, as a car does: it turns in as the rear wheels come round, not as its middle does. `rear` is how far back the axle is (default: half the wheelbase).
+- A step-out keeps its size (20 to 37 degrees) unless `catch` cuts it, and it moves the car: `wide` of its sideways slip carries it to the outside of the bend (default 0.3, and never more than 2 m/s), as far as there is road.
+- A mistake shows as understeer: more steering lock and a car that runs wide, with the body straight. A knock unsettles a car by 2 degrees, not 10.
+- A caught slide is tail out only: it comes back to straight without swinging past it.
+- `surfaces.*.slide` and `knobs.hairpinDrift` still apply on top, as the rear tyres' slip under load. Keep some: a body that only trails its rear axle points its nose outside its path in a slow corner (by the axle's distance over the corner's radius, 9 degrees in a hairpin), and that reads as understeer. About 0.1 for `hairpinDrift` brings it back to within 3 degrees.
+- Off by default, and then nothing changes. Switched on, races come out differently: raise your rules' `version`.
 
 **Leaning.** Drivers keep clear of a car beside them, so they don't push. In `drive`, `target.lean = { car, by }` makes one push another that is alongside: it steers for a place `by` metres inside it, and the bodies touch and shove.
 

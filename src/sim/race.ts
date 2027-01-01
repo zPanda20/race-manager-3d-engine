@@ -1114,6 +1114,15 @@ export class Race<X = any, S = any> {
         const beside = !commit || !c.follow || c.mistakeTimer > 0 || side * (c.d - dT) > COMMIT_SLACK;
         if (beside && Math.abs(dT) <= edge && side * c.d > 0) want = side * Math.min(Math.abs(want), Math.max(0, EDGE_CARE * (edge - Math.abs(c.d))));
       }
+      if (this.rules.rolling && c.snapT > 0 && Math.abs(c.drift) > 0.01) {
+        // A car that slides doesn't hold its line: part of its slip carries it towards the outside of the bend,
+        // or away from the side its tail went on a straight. The driver keeps it on the road.
+        const bend = path.ks[c.i];
+        const out = Math.abs(bend) > 1 / 400 ? -Math.sign(bend) : Math.sign(c.drift);
+        const room = this.barriers && c.path === 'main' ? path.halfAt(c.s) - vehicle.width / 2 - out * c.d : 2;
+        // At most 2 m/s: half a lane in one slide, also at oval speeds.
+          want += out * Math.min(2, c.v * D.sin(Math.abs(c.drift)) * (this.rules.rolling.wide ?? 0.3)) * clamp(room / 1.5, 0, 1);
+      }
       // Tyres hold a shove back harder than a driver moves over.
       const maxStep = (c.dDot * (want - c.dDot) < 0 ? 10 : 7) * hold * dt + Math.abs(ffStep);
       c.dDot += clamp(want - c.dDot, -maxStep, maxStep);
@@ -1138,6 +1147,15 @@ export class Race<X = any, S = any> {
     const vx = q.tx * c.v - q.tz * c.dDot;
     const vz = q.tz * c.v + q.tx * c.dDot;
     const heading = c.v > 0.5 ? D.atan2(vx, vz) : D.atan2(c.tx, c.tz);
+    const { rolling } = this.rules;
+    if (rolling) {
+      // The rear axle trails the car's middle, as a trailer does its hitch: the body swings towards the way the
+      // middle goes, faster the faster it rolls. Through a bend that leaves the nose a little outside the middle's
+      // path, and the rear wheels on their own. `drift` is what the rear tyres slip on top of that.
+      const rear = rolling.rear ?? this.rules.vehicle.wheelbase / 2;
+      const share = 1 - D.exp((-Math.max(c.v, 0.5) * dt) / rear);
+      return this.command(c, vx, vz, clamp((angDiff(heading + c.drift, c.yaw) * share) / dt, -6, 6));
+    }
     const yawRate = clamp(angDiff(heading + c.drift, c.yaw) / (dt * 4), -6, 6);
     this.command(c, vx, vz, yawRate);
   }
@@ -1170,9 +1188,18 @@ export class Race<X = any, S = any> {
     if (c.snapT <= 0) return 0;
     c.snapT = Math.max(0, c.snapT - dt);
     c.v *= 1 - 0.05 * dt;
+    const most = this.rules.rolling?.catch;
+    const angle = most === undefined ? c.snapAngle : clamp(c.snapAngle, -most, most);
+    // A car that rolls is caught tail out and comes back to straight: no swing past it, nose to the outside.
+    if (this.rules.rolling) {
+      // Through a chicane the bend turns the other way under a car that still slides: the tail can't hang out
+      // on the inside, so the slide is over.
+      if (angle * this.pathOf(c).ks[c.i] > Math.abs(angle) / 150) c.snapT = Math.min(c.snapT, 0.15);
+      return angle * D.sin((Math.PI * (SNAP_OUT + SNAP_BACK - c.snapT)) / (SNAP_OUT + SNAP_BACK));
+    }
     return c.snapT > SNAP_BACK
-      ? c.snapAngle * D.sin((Math.PI * (SNAP_OUT + SNAP_BACK - c.snapT)) / SNAP_OUT)
-      : -0.4 * c.snapAngle * D.sin((Math.PI * (SNAP_BACK - c.snapT)) / SNAP_BACK);
+      ? angle * D.sin((Math.PI * (SNAP_OUT + SNAP_BACK - c.snapT)) / SNAP_OUT)
+      : -0.4 * angle * D.sin((Math.PI * (SNAP_BACK - c.snapT)) / SNAP_BACK);
   }
 
   private controlSpin(c: Car, dt: number) {
@@ -1875,12 +1902,16 @@ export class Race<X = any, S = any> {
     // front wheels steer into the corner, and against the slide.
     const kl = this.line(c).k[c.i];
     let slideT = 0;
-    if (c.mistakeTimer > 0) slideT += c.mistakeDir * -0.25;
-    if (c.unsettleT > 0) slideT += D.sin(this.t * 11) * 0.18 * c.unsettleT;
+    const rolls = this.rules.rolling !== undefined;
+    // A car that rolls understeers with its wheels, not its body, and a knock only makes it twitch.
+    if (c.mistakeTimer > 0 && !rolls) slideT += c.mistakeDir * -0.25;
+    if (c.unsettleT > 0) slideT += D.sin(this.t * 11) * (rolls ? 0.03 : 0.18) * c.unsettleT;
     if (c.puncture) slideT += D.sin(this.t * 7.3) * 0.04;
     c.slide += (slideT - c.slide) * Math.min(1, dt / 0.3);
     const yawFromLat = D.atan2(c.dDot, Math.max(2, c.v));
     c.steer = clamp(-D.atan(this.rules.vehicle.wheelbase * kl) - yawFromLat * 0.6 - (c.drift + c.slide) * 1.1, -0.55, 0.55);
+    // Understeer: more lock than the bend asks for, and the car still runs wide.
+    if (rolls && c.mistakeTimer > 0) c.steer = clamp(c.steer - Math.sign(kl) * 0.12 * Math.min(1, c.mistakeTimer), -0.55, 0.55);
   }
 
   private maybeMistake(c: Car, dir: number, surface: string) {
