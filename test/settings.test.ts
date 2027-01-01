@@ -1,4 +1,4 @@
-/** Settings that are off by default: where racing lines go (`lines`), fuel weight (`fuel`) and the tow (`tow`). */
+/** Settings that are off by default: where racing lines go (`lines`), fuel weight (`fuel`), the tow (`tow`) and cars that roll (`rolling`). */
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
 import { Track, buildLines, createRace, createRaceContext, initPhysics, raceChecksum, step, type Race, type RulesPlugin, type RunoffRules } from '../src/index.ts';
@@ -133,4 +133,47 @@ test('tow: the car behind gains on a straight and gets past, and more aero makes
   const bigGain = duel([1, 1.4]);
   assert.ok(bigWake.most > equal.most * 1.2, `${bigWake.most} against ${equal.most}`);
   assert.ok(bigGain.most > equal.most * 1.2, `${bigGain.most} against ${equal.most}`);
+});
+
+test('rolling: the body follows its rear axle, so the rear tyres barely slip in a slow corner', () => {
+  const rear = pitRules.vehicle.wheelbase / 2;
+  const slip = (rules: Rules) => {
+    const angles: number[] = [];
+    let last: { x: number; z: number } | undefined;
+    run(rules, 1, 2, (race) => {
+      const c = race.cars[0];
+      const axle = { x: c.x - Math.sin(c.yaw) * rear, z: c.z - Math.cos(c.yaw) * rear };
+      // Below about 20 m/s the painted body turns in too early: it aims at where its middle goes.
+      if (last && c.state === 'drive' && c.v > 6 && c.v < 16) {
+        const off = Math.atan2(axle.x - last.x, axle.z - last.z) - c.yaw;
+        angles.push(Math.abs(Math.atan2(Math.sin(off), Math.cos(off))));
+      }
+      last = axle;
+    });
+    angles.sort((a, b) => a - b);
+    return angles[Math.floor(angles.length * 0.95)];
+  };
+  const painted = slip(calm);
+  const rolls = slip({ ...calm, rolling: { catch: 0.12 } });
+  assert.ok(rolls < 0.05, 'the rear tyres slip ' + rolls + ' rad');
+  assert.ok(rolls < painted * 0.6, rolls + ' with rolling, ' + painted + ' without');
+});
+
+test('rolling: without the rule nothing changes, and a slide is cut to what the driver catches', () => {
+  // The tail steps out half a radian, twenty seconds in.
+  const biggest = (rules: Rules) => {
+    let most = 0;
+    const race = run(rules, 2, 2, (r) => {
+      const c = r.cars[0];
+      if (r.tick === 1200) Object.assign(c, { snapT: 1.5, snapAngle: 0.5 });
+      if (c.snapT > 0) most = Math.max(most, Math.abs(c.drift));
+    });
+    return { most, sum: raceChecksum(race) };
+  };
+  const painted = biggest(calm);
+  assert.equal(biggest({ ...calm, rolling: undefined }).sum, painted.sum);
+  const caught = biggest({ ...calm, rolling: { catch: 0.12 } });
+  assert.ok(painted.most > 0.3, 'the painted slide was only ' + painted.most);
+  assert.ok(caught.most > 0.05 && caught.most <= 0.125, 'a caught slide reached ' + caught.most);
+  assert.notEqual(caught.sum, painted.sum);
 });
