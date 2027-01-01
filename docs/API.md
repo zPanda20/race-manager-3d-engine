@@ -441,7 +441,7 @@ const rolling: RollingRules = { catch: 0.12 }; // rad: about 0.12 single-seater,
 ```
 
 - The body follows its rear axle, as a car does: it turns in as the rear wheels come round, not as its middle does. `rear` is how far back the axle is (default: half the wheelbase).
-- A slide is only as big as a driver catches (`catch`), and it moves the car: `wide` of its sideways slip carries it to the outside of the bend (default 0.3), as far as there is road.
+- A slide is only as big as a driver catches (`catch`), and it moves the car: `wide` of its sideways slip carries it to the outside of the bend (default 0.3, and never more than 2 m/s), as far as there is road.
 - A mistake shows as understeer: more steering lock and a car that runs wide, with the body straight. A knock unsettles a car by 2 degrees, not 10.
 - `surfaces.*.slide` and `knobs.hairpinDrift` still apply on top, as the rear tyres' slip. Set `hairpinDrift` to 0 for cars that don't drift.
 - Off by default, and then nothing changes. Switched on, races come out differently: raise your rules' `version`.

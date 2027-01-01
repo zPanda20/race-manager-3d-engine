@@ -28,7 +28,7 @@ export interface RollingRules {
    * A snap is cut to it; a wobble after a touch and a mistake's understeer no longer turn the body.
    */
   catch: number;
-  /** How much of its sideways slip carries the car off its line, towards the outside (0 to 1). Default 0.3. */
+  /** How much of its sideways slip carries the car off its line, towards the outside (0 to 1), at no more than 2 m/s. Default 0.3. */
   wide?: number;
 }
 

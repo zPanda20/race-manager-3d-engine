@@ -1120,7 +1120,8 @@ export class Race<X = any, S = any> {
         const bend = path.ks[c.i];
         const out = Math.abs(bend) > 1 / 400 ? -Math.sign(bend) : Math.sign(c.drift);
         const room = this.barriers && c.path === 'main' ? path.halfAt(c.s) - vehicle.width / 2 - out * c.d : 2;
-        want += out * c.v * D.sin(Math.abs(c.drift)) * (this.rules.rolling.wide ?? 0.3) * clamp(room / 1.5, 0, 1);
+        // At most 2 m/s: half a lane in one slide, also at oval speeds.
+          want += out * Math.min(2, c.v * D.sin(Math.abs(c.drift)) * (this.rules.rolling.wide ?? 0.3)) * clamp(room / 1.5, 0, 1);
       }
       // Tyres hold a shove back harder than a driver moves over.
       const maxStep = (c.dDot * (want - c.dDot) < 0 ? 10 : 7) * hold * dt + Math.abs(ffStep);
